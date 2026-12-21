@@ -1,0 +1,2 @@
+file_name,document_title,official_url,issue_date,doc_version,sha256_hash,text_copy_test_passed,notes
+"EXAMPLE_po_guide_part1.pdf","Post Office Guide Part I (replace with verified file)","PENDING_PHASE0_OFFICIAL_LINK","YYYY-MM-DD","v1","PENDING_SHA256","NO","Run copy-paste text check before Phase 2 ingestion"

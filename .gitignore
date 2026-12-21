@@ -1,0 +1,26 @@
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+
+# Local PDFs & Source Documents (do not commit copyrighted PDFs; list them in sources_manifest.csv)
+sources/
+*.pdf
+
+# Private Permission Replies (keep outside repo; extra safety net)
+permissions/
+
+# Java / Maven
+backend/target/
+*.jar
+*.war
+*.log
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Eval scratch outputs (keep committed benchmark results in eval-results/ if desired)
+eval-results/*.tmp
