@@ -74,4 +74,48 @@ class PdfTextChunkerTest {
         assertThat(PdfTextChunker.detectClauseRef("Rule 251")).isEqualTo("Rule 251");
         assertThat(PdfTextChunker.detectClauseRef("Appendix XXV")).isEqualTo("Appendix XXV");
     }
+
+    @Test
+    void ignoresGazetteRunningHeadersAndPrefersStatutoryHeadings() {
+        // Gazette mastheads and running headers must NOT become clause_ref
+        assertThat(PdfTextChunker.detectClauseRef("PART II — Section 1")).isNull();
+        assertThat(PdfTextChunker.detectClauseRef("PART II—Section 3—Sub-section (i)")).isNull();
+        assertThat(PdfTextChunker.detectClauseRef("PART II—Section 3—Sub-section (ii)")).isNull();
+        assertThat(PdfTextChunker.detectClauseRef("[PART II—SEC. 3(ii)]")).isNull();
+        assertThat(PdfTextChunker.detectClauseRef("2  THE GAZETTE OF INDIA : EXTRAORDINARY    [PART II—SEC. 3(i)]")).isNull();
+        assertThat(PdfTextChunker.detectClauseRef("SEC. 1] THE GAZETTE OF INDIA EXTRAORDINARY 3")).isNull();
+        assertThat(PdfTextChunker.detectClauseRef("1] THE GAZETTE OF INDIA EXTRAORDINARY 3")).isNull();
+        assertThat(PdfTextChunker.detectClauseRef("भाग II—खण् ड 3—उप-खण्ड (ii)")).isNull();
+
+        // Real statutory Section/Rule/Regulation/Schedule/Table headings DO match
+        assertThat(PdfTextChunker.detectClauseRef("Section 9")).isEqualTo("Section 9");
+        assertThat(PdfTextChunker.detectClauseRef("Regulation 118A")).isEqualTo("Regulation 118A");
+        assertThat(PdfTextChunker.detectClauseRef("Rule 9")).isEqualTo("Rule 9");
+        assertThat(PdfTextChunker.detectClauseRef("SCHEDULE III")).isEqualTo("SCHEDULE III");
+        assertThat(PdfTextChunker.detectClauseRef("TABLE XIII")).isEqualTo("TABLE XIII");
+        assertThat(PdfTextChunker.detectClauseRef("TABLE IV B")).isEqualTo("TABLE IV B");
+        assertThat(PdfTextChunker.detectClauseRef("118A. India Post Global Express"))
+                .isEqualTo("118A. India Post Global Express");
+
+        // End-to-end chunking: Gazette running header on page 2 must NOT overwrite statutory heading from page 1
+        String p1 = """
+                PART II — Section 1
+                THE GAZETTE OF INDIA EXTRAORDINARY
+                Regulation 118A
+                India Post Global Express shall be provided by the Department of Posts for time-bound delivery of documents and merchandise.
+                """;
+        String p2 = """
+                2 THE GAZETTE OF INDIA : EXTRAORDINARY [PART II—SEC. 3(ii)]
+                Volumetric weight in kilograms is calculated by dividing length times breadth times height in centimetres by five thousand.
+                """;
+        List<PdfTextChunker.ChunkDraft> chunks = chunker.chunk(
+                List.of(new PdfTextChunker.PageText(1, p1), new PdfTextChunker.PageText(2, p2)),
+                180,
+                260,
+                30
+        );
+        assertThat(chunks).isNotEmpty();
+        assertThat(chunks).allMatch(c -> "Regulation 118A".equals(c.clauseRef()));
+        assertThat(chunks).noneMatch(c -> c.clauseRef() != null && c.clauseRef().startsWith("PART II"));
+    }
 }

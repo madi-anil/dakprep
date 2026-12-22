@@ -14,12 +14,16 @@ import com.dakprep.question.QuestionOption;
 import com.dakprep.question.QuestionRepository;
 import com.dakprep.source.SourceDocument;
 import com.dakprep.source.SourceDocumentRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
+import org.springframework.ai.google.genai.common.GoogleGenAiThinkingLevel;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +38,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class McqDraftService {
+
+    private static final Logger log = LoggerFactory.getLogger(McqDraftService.class);
+    static final int MAX_JSON_RETRIES = 1;
 
     private final SourceDocumentRepository sourceDocumentRepository;
     private final VerifiedFactRepository verifiedFactRepository;
@@ -93,7 +100,7 @@ public class McqDraftService {
         }
 
         // Short read-only DB lookup (no transaction held during external network calls)
-        DraftContext context = loadDraftContext(request.ruleId());
+        DraftContext context = loadDraftContext(request.ruleId(), request.resolvedSourceFileName(PdfIngestionService.ACTIVE_SOURCE_FILE));
         ChunkEmbeddingClient embeddingClient = resolveEmbeddingClient(modelName);
 
         // External HTTP call #1: embed user query
@@ -123,13 +130,13 @@ public class McqDraftService {
                 chunks
         );
 
-        // External HTTP call #2: LLM chat generation
+        // External HTTP call #2: LLM chat generation (at most 1 retry strictly on JSON deserialization failure)
         ChatOptions options = buildChatOptions(aiProviderProperties.provider());
-        Prompt prompt = new Prompt(List.of(new SystemMessage(systemPrompt), new UserMessage(userPrompt)), options);
-        String rawOutput = chatModel.call(prompt).getResult().getOutput().getText();
-
-        GeneratedMcqPayload payload = draftValidator.parseAndValidate(
-                rawOutput,
+        GeneratedMcqPayload payload = callAndValidateWithJsonRetry(
+                chatModel,
+                systemPrompt,
+                userPrompt,
+                options,
                 chunks,
                 context.source().getDocumentTitle(),
                 context.source().getOfficialUrl()
@@ -192,11 +199,11 @@ public class McqDraftService {
         );
     }
 
-    private DraftContext loadDraftContext(Long ruleId) {
+    private DraftContext loadDraftContext(Long ruleId, String sourceFileName) {
         SourceDocument source = sourceDocumentRepository.findAll().stream()
-                .filter(s -> s.getFileName().equalsIgnoreCase(PdfIngestionService.ACTIVE_SOURCE_FILE))
+                .filter(s -> s.getFileName().equalsIgnoreCase(sourceFileName))
                 .findFirst()
-                .orElseThrow(() -> new NoSuchElementException("Active source not ingested: " + PdfIngestionService.ACTIVE_SOURCE_FILE));
+                .orElseThrow(() -> new NoSuchElementException("Source not ingested: " + sourceFileName));
 
         VerifiedFact linkedRule = null;
         if (ruleId != null) {
@@ -240,12 +247,52 @@ public class McqDraftService {
     private record DraftContext(SourceDocument source, VerifiedFact linkedRule) {
     }
 
+    private GeneratedMcqPayload callAndValidateWithJsonRetry(
+            ChatModel chatModel,
+            String systemPrompt,
+            String userPrompt,
+            ChatOptions options,
+            List<VectorSearchService.ChunkSearchHit> chunks,
+            String documentTitle,
+            String officialUrl
+    ) {
+        for (int attempt = 0; attempt <= MAX_JSON_RETRIES; attempt++) {
+            List<org.springframework.ai.chat.messages.Message> messages = attempt == 0
+                    ? List.of(new SystemMessage(systemPrompt), new UserMessage(userPrompt))
+                    : List.of(
+                            new SystemMessage(systemPrompt),
+                            new UserMessage(userPrompt),
+                            new UserMessage(McqDraftPromptBuilder.buildJsonRetryCorrectionPrompt())
+                    );
+            ChatResponse response = chatModel.call(new Prompt(messages, options));
+            String rawOutput = response.getResult().getOutput().getText();
+            String finishReason = response.getResult().getMetadata() == null
+                    ? "UNKNOWN"
+                    : String.valueOf(response.getResult().getMetadata().getFinishReason());
+            int rawLength = rawOutput == null ? 0 : rawOutput.length();
+            try {
+                return draftValidator.parseAndValidate(rawOutput, chunks, documentTitle, officialUrl);
+            } catch (MalformedMcqJsonException ex) {
+                if (attempt < MAX_JSON_RETRIES) {
+                    log.warn("MCQ JSON deserialization failed on attempt {} (finishReason={}, rawLength={}, reason={}); retrying once.",
+                            attempt + 1, finishReason, rawLength, ex.getMessage());
+                } else {
+                    log.error("MCQ JSON deserialization failed after {} retry (finishReason={}, rawLength={}, reason={}).",
+                            MAX_JSON_RETRIES, finishReason, rawLength, ex.getMessage());
+                    throw ex;
+                }
+            }
+        }
+        throw new IllegalStateException("Unreachable JSON retry loop exit");
+    }
+
     static ChatOptions buildChatOptions(String provider) {
         if ("gemini".equalsIgnoreCase(provider)) {
             return GoogleGenAiChatOptions.builder()
-                    .temperature(McqDraftPromptBuilder.DEFAULT_TEMPERATURE)
                     .maxOutputTokens(McqDraftPromptBuilder.DEFAULT_MAX_OUTPUT_TOKENS)
                     .responseMimeType(McqDraftPromptBuilder.JSON_MIME_TYPE)
+                    .responseSchema(McqDraftPromptBuilder.GEMINI_MCQ_RESPONSE_SCHEMA)
+                    .thinkingLevel(GoogleGenAiThinkingLevel.LOW)
                     .build();
         }
         if ("ollama".equalsIgnoreCase(provider)) {

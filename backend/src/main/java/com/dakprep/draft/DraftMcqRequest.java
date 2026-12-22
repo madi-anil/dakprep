@@ -27,9 +27,27 @@ public record DraftMcqRequest(
         Long ruleId,
         @Min(1)
         @Max(10)
-        Integer topK
+        Integer topK,
+        String sourceFileName
 ) {
+    public DraftMcqRequest(
+            String topic,
+            Set<ExamTrack> tracks,
+            String circle,
+            LanguageCode language,
+            int difficultyLevel,
+            ReadingLevel readingLevel,
+            Long ruleId,
+            Integer topK
+    ) {
+        this(topic, tracks, circle, language, difficultyLevel, readingLevel, ruleId, topK, null);
+    }
+
     public int resolvedTopK() {
         return topK == null ? 5 : topK;
+    }
+
+    public String resolvedSourceFileName(String defaultFileName) {
+        return (sourceFileName == null || sourceFileName.isBlank()) ? defaultFileName : sourceFileName.trim();
     }
 }

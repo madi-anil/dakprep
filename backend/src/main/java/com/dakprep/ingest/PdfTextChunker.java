@@ -24,16 +24,28 @@ public class PdfTextChunker {
     public static final int DEFAULT_MAX_CHARS = 3400;    // ~850 tokens
     public static final int DEFAULT_OVERLAP_CHARS = 450; // ~110 tokens
 
+    private static final Pattern GAZETTE_HEADER_PATTERN = Pattern.compile(
+            "^(?:"
+                    + "\\[?\\s*(?:PART|भाग)\\s+[IVXLCDM0-9]+\\s*[—–\\-]+\\s*(?:SEC(?:TION)?\\.?|खण्\\s*ड)\\b"
+                    + "|(?:\\d+\\s+)?THE\\s+GAZETTE\\s+OF\\s+INDIA\\b"
+                    + "|SEC(?:TION)?\\.?\\s*\\d+\\s*\\]\\s*THE\\s+GAZETTE\\s+OF\\s+INDIA\\b"
+                    + "|.*\\[\\s*PART\\s+[IVXLCDM0-9]+\\s*[—–\\-]+.*"
+                    + "|\\d+\\s*\\]\\s*THE\\s+GAZETTE\\s+OF\\s+INDIA\\b"
+                    + ")",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
     private static final Pattern CLAUSE_HEADING_PATTERN = Pattern.compile(
             "^(?:"
-                    + "(?:CHAPTER|Chapter|PART|Part|SECTION|Section|ANNEXURE|Annexure|APPENDIX|Appendix)\\s+[IVXLCDM0-9]+(?:[.\\-][0-9A-Za-z]+)*\\b"
-                    + "|(?:Rule|RULE|Clause|CLAUSE|Para|PARA)\\s+\\d+(?:\\.\\d+)*(?:\\([a-zA-Z0-9]+\\))*"
+                    + "(?:CHAPTER|Chapter|PART|Part|SECTION|Section|ANNEXURE|Annexure|APPENDIX|Appendix|SCHEDULE|Schedule)\\s+[IVXLCDM0-9]+(?:[.\\-][0-9A-Za-z]+)*\\b"
+                    + "|(?:TABLE|Table)\\s+[IVXLCDM0-9]+(?:\\s+[A-Z])?\\b"
+                    + "|(?:Rule|RULE|Regulation|REGULATION|Clause|CLAUSE|Para|PARA)\\s+\\d+[A-Z]?(?:\\.\\d+)*(?:\\([a-zA-Z0-9]+\\))*"
                     + "|SB\\s+Order\\s+(?:No\\.\\s*)?\\d+/\\d{4}"
                     + ")"
     );
 
     private static final Pattern NUMBERED_HEADING_PATTERN = Pattern.compile(
-            "^(\\d{1,3}\\.\\s+[A-Z][A-Za-z0-9 &()'’/\\-]{2,60})$"
+            "^(\\d{1,3}[A-Z]?\\.\\s+[A-Z][A-Za-z0-9 &()'’/\\-]{2,60})$"
     );
 
     private static final Pattern PROSE_VERB_PATTERN = Pattern.compile(
@@ -156,6 +168,10 @@ public class PdfTextChunker {
         }
         // Ignore Table of Contents dot-leader lines
         if (trimmed.contains("....")) {
+            return null;
+        }
+        // Ignore Gazette of India mastheads and running page headers (e.g., "PART II — Section 1", "PART II—SEC. 3(ii)")
+        if (GAZETTE_HEADER_PATTERN.matcher(trimmed).find()) {
             return null;
         }
         Matcher structural = CLAUSE_HEADING_PATTERN.matcher(trimmed);
