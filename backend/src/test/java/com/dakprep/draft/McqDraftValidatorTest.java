@@ -35,17 +35,19 @@ class McqDraftValidatorTest {
                     {"label": "C", "text": "Next calendar month", "isCorrect": false, "explanation": "Not stated in rule."},
                     {"label": "D", "text": "Only after maturity", "isCorrect": false, "explanation": "Contradicts rule."}
                   ],
-                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
-                  "citationClause": "Rule 12",
-                  "citationPage": 43,
-                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                  "citationChunkId": 10,
+                  "citationClause": "Rule 12"
                 }
                 ```
                 """;
 
         GeneratedMcqPayload parsed = validator.parseAndValidate(raw, chunks, DOC, URL);
         assertThat(parsed.options()).hasSize(4);
+        assertThat(parsed.citationChunkId()).isEqualTo(10L);
         assertThat(parsed.citationPage()).isEqualTo(43);
+        assertThat(parsed.citationDoc()).isEqualTo(DOC);
+        assertThat(parsed.citationUrl()).isEqualTo(URL);
+        assertThat(parsed.citationClause()).isEqualTo("Rule 12");
     }
 
     @Test
@@ -60,8 +62,8 @@ class McqDraftValidatorTest {
     }
 
     @Test
-    void rejectsHallucinatedPageAndMultipleCorrectOptions() {
-        String badPage = """
+    void rejectsMissingOrUnretrievedCitationChunkIdAndMultipleCorrectOptions() {
+        String missingChunkId = """
                 {
                   "status": "ok",
                   "stem": "Sample?",
@@ -71,18 +73,21 @@ class McqDraftValidatorTest {
                     {"label": "C", "text": "3", "isCorrect": false, "explanation": "e3"},
                     {"label": "D", "text": "4", "isCorrect": false, "explanation": "e4"}
                   ],
-                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
-                  "citationClause": "Rule 12",
-                  "citationPage": 999,
-                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                  "citationClause": "Rule 12"
                 }
                 """;
-        assertThatThrownBy(() -> validator.parseAndValidate(badPage, chunks, DOC, URL))
+        assertThatThrownBy(() -> validator.parseAndValidate(missingChunkId, chunks, DOC, URL))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("citationPage 999");
+                .hasMessageContaining("missing citationChunkId");
 
-        String twoCorrect = badPage
-                .replace("\"citationPage\": 999", "\"citationPage\": 43")
+        String badChunkId = missingChunkId.replace("\"citationClause\": \"Rule 12\"",
+                "\"citationChunkId\": 999, \"citationClause\": \"Rule 12\"");
+        assertThatThrownBy(() -> validator.parseAndValidate(badChunkId, chunks, DOC, URL))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("citationChunkId 999");
+
+        String twoCorrect = missingChunkId
+                .replace("\"citationClause\": \"Rule 12\"", "\"citationChunkId\": 10, \"citationClause\": \"Rule 12\"")
                 .replace("\"text\": \"2\", \"isCorrect\": false", "\"text\": \"2\", \"isCorrect\": true");
         assertThatThrownBy(() -> validator.parseAndValidate(twoCorrect, chunks, DOC, URL))
                 .isInstanceOf(IllegalStateException.class)
@@ -129,19 +134,19 @@ class McqDraftValidatorTest {
                     {"label": "C", "text": "वित्तीय वर्ष के अंत से", "isCorrect": false, "explanation": "नियम में ऐसा उल्लेख नहीं है।"},
                     {"label": "D", "text": "परिपक्वता के बाद", "isCorrect": false, "explanation": "यह गलत विकल्प है।"}
                   ],
-                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
-                  "citationClause": "Rule 12",
-                  "citationPage": 43,
-                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                  "citationChunkId": 10,
+                  "citationClause": "Rule 12"
                 }
                 """;
         GeneratedMcqPayload parsed = validator.parseAndValidate(hindiValid, chunks, DOC, URL);
         assertThat(parsed.options()).hasSize(4);
         assertThat(parsed.stem()).contains("फिनेकल सीबीएस");
+        assertThat(parsed.citationPage()).isEqualTo(43);
+        assertThat(parsed.citationDoc()).isEqualTo(DOC);
     }
 
     @Test
-    void rejectsCrossChunkClauseAndPageMismatch() {
+    void resolvesServerSidePageTitleAndUrlEvenIfLlmSuppliesWrongValues() {
         List<VectorSearchService.ChunkSearchHit> kvpChunks = List.of(
                 new VectorSearchService.ChunkSearchHit(273L, 272, 259, "153. Salient Features", 0.12, 0.88,
                         "Kisan Vikas Patras salient features..."),
@@ -149,7 +154,7 @@ class McqDraftValidatorTest {
                         "Minimum deposit in KVP scheme is Rs. 1000/- and no maximum limit is fixed.")
         );
 
-        String crossChunkMismatch = """
+        String wrongLlmMetadata = """
                 {
                   "status": "ok",
                   "stem": "What is the minimum deposit in KVP after SB Order 13/2019?",
@@ -159,48 +164,62 @@ class McqDraftValidatorTest {
                     {"label": "C", "text": "Rs. 5000", "isCorrect": false, "explanation": "Not stated in rule."},
                     {"label": "D", "text": "Rs. 10000", "isCorrect": false, "explanation": "Not stated in rule."}
                   ],
-                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
+                  "citationChunkId": 274,
+                  "citationDoc": "Wrong Manual Title",
                   "citationClause": "155. Deposits",
                   "citationPage": 259,
-                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                  "citationUrl": "https://example.invalid/wrong"
                 }
                 """;
 
-        assertThatThrownBy(() -> validator.parseAndValidate(crossChunkMismatch, kvpChunks, DOC, URL))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("does not match any single retrieved chunk")
-                .hasMessageContaining("p.259")
-                .hasMessageContaining("155. Deposits");
+        GeneratedMcqPayload parsed = validator.parseAndValidate(wrongLlmMetadata, kvpChunks, DOC, URL);
+        assertThat(parsed.citationChunkId()).isEqualTo(274L);
+        assertThat(parsed.citationPage()).isEqualTo(260);
+        assertThat(parsed.citationDoc()).isEqualTo(DOC);
+        assertThat(parsed.citationUrl()).isEqualTo(URL);
+        assertThat(parsed.citationClause()).isEqualTo("155. Deposits");
     }
 
     @Test
-    void acceptsMatchingSameChunkClauseAndPageWithWhitespaceOrCaseDifference() {
-        List<VectorSearchService.ChunkSearchHit> kvpChunks = List.of(
-                new VectorSearchService.ChunkSearchHit(273L, 272, 259, "153. Salient Features", 0.12, 0.88,
-                        "Kisan Vikas Patras salient features..."),
-                new VectorSearchService.ChunkSearchHit(274L, 273, 260, "155. Deposits", 0.08, 0.92,
-                        "Minimum deposit in KVP scheme is Rs. 1000/- and no maximum limit is fixed.")
+    void preservesInChunkRuleHeadingAndFallsBackWhenClauseIsAbsentFromChunk() {
+        List<VectorSearchService.ChunkSearchHit> multiRuleChunks = List.of(
+                new VectorSearchService.ChunkSearchHit(96L, 95, 87, "45. Issue of Interest Certificate", 0.05, 0.95,
+                        "Consolidated Interest Certificate... 46. TDS Deductions under Section 194N. Form 15G/15H and PAN verification.")
         );
 
-        String sameChunk = """
+        String inChunkRule = """
                 {
                   "status": "ok",
-                  "stem": "What is the minimum deposit in KVP after SB Order 13/2019?",
+                  "stem": "Which form relates to Section 194N TDS deduction updates?",
                   "options": [
-                    {"label": "A", "text": "Rs. 500", "isCorrect": false, "explanation": "Not stated in rule."},
-                    {"label": "B", "text": "Rs. 1000", "isCorrect": true, "explanation": "Minimum deposit is Rs. 1000."},
-                    {"label": "C", "text": "Rs. 5000", "isCorrect": false, "explanation": "Not stated in rule."},
-                    {"label": "D", "text": "Rs. 10000", "isCorrect": false, "explanation": "Not stated in rule."}
+                    {"label": "A", "text": "Form 15G/15H", "isCorrect": true, "explanation": "Explicitly stated under rule 46."},
+                    {"label": "B", "text": "Form SB-7", "isCorrect": false, "explanation": "Not stated here."},
+                    {"label": "C", "text": "Form SB-26", "isCorrect": false, "explanation": "Not stated here."},
+                    {"label": "D", "text": "Form NC-51", "isCorrect": false, "explanation": "Not stated here."}
                   ],
-                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
-                  "citationClause": "  155.   deposits  ",
-                  "citationPage": 260,
-                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                  "citationChunkId": 96,
+                  "citationClause": "  46.   TDS Deductions under Section 194N  "
                 }
                 """;
+        GeneratedMcqPayload kept = validator.parseAndValidate(inChunkRule, multiRuleChunks, DOC, URL);
+        assertThat(kept.citationPage()).isEqualTo(87);
+        assertThat(kept.citationClause()).isEqualTo("46. TDS Deductions under Section 194N");
 
-        GeneratedMcqPayload parsed = validator.parseAndValidate(sameChunk, kvpChunks, DOC, URL);
-        assertThat(parsed.citationPage()).isEqualTo(260);
-        assertThat(parsed.citationClause().trim()).isEqualToIgnoringCase("155.   deposits");
+        String hallucinatedClause = inChunkRule.replace(
+                "  46.   TDS Deductions under Section 194N  ",
+                "999. Nonexistent Rule Heading"
+        );
+        GeneratedMcqPayload fellBack = validator.parseAndValidate(hallucinatedClause, multiRuleChunks, DOC, URL);
+        assertThat(fellBack.citationClause()).isEqualTo("45. Issue of Interest Certificate");
+
+        List<VectorSearchService.ChunkSearchHit> noClauseChunks = List.of(
+                new VectorSearchService.ChunkSearchHit(7L, 6, 9, null, 0.2, 0.8, "General introductory text.")
+        );
+        String missingChunkClause = inChunkRule
+                .replace("\"citationChunkId\": 96", "\"citationChunkId\": 7")
+                .replace("  46.   TDS Deductions under Section 194N  ", "999. Nonexistent Rule Heading");
+        GeneratedMcqPayload unspecified = validator.parseAndValidate(missingChunkClause, noClauseChunks, DOC, URL);
+        assertThat(unspecified.citationPage()).isEqualTo(9);
+        assertThat(unspecified.citationClause()).isEqualTo("UNSPECIFIED");
     }
 }

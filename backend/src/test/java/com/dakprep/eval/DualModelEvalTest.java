@@ -307,6 +307,7 @@ class DualModelEvalTest {
             row.put("ruleCode", item.ruleCode());
             row.put("retrievedChunkIds", pp.chunkIds());
             row.put("validDraft", parsed != null);
+            row.put("citedChunkId", parsed == null ? null : parsed.citationChunkId());
             row.put("citedPage", parsed == null ? null : parsed.citationPage());
             row.put("citedClause", parsed == null ? null : parsed.citationClause());
             row.put("expectedPages", item.expectedPages());
@@ -322,9 +323,10 @@ class DualModelEvalTest {
             itemResults.add(row);
 
             System.out.printf(Locale.ROOT,
-                    "[%s/%s] valid=%-5s citedPage=%-4s pageMatch=%-5s factMatch=%-5s finish=%-10s tokens=(%s/%s) latency=%dms%s%n",
+                    "[%s/%s] valid=%-5s chunkId=%-4s citedPage=%-4s pageMatch=%-5s factMatch=%-5s finish=%-10s tokens=(%s/%s) latency=%dms%s%n",
                     providerName, item.id(),
                     parsed != null,
+                    parsed == null ? "-" : parsed.citationChunkId(),
                     parsed == null ? "-" : parsed.citationPage(),
                     pageMatch, factKeywordMatch,
                     finishReason == null ? "-" : finishReason,

@@ -12,7 +12,7 @@ import java.util.List;
  */
 public final class McqDraftPromptBuilder {
 
-    public static final String PROMPT_VERSION = "v1.1-grounded-mcq";
+    public static final String PROMPT_VERSION = "v1.2-grounded-mcq";
     public static final double DEFAULT_TEMPERATURE = 0.2;
     public static final int DEFAULT_MAX_OUTPUT_TOKENS = 2048;
     public static final String JSON_MIME_TYPE = "application/json";
@@ -33,7 +33,7 @@ public final class McqDraftPromptBuilder {
                 5. Provide EXACTLY 4 options labeled A, B, C, D with EXACTLY 1 option having "isCorrect": true.
                 6. Provide a factually grounded explanation for EVERY option (both right and wrong options).
                 7. Difficulty level (1=basic recall, 2=applied rule/condition, 3=multi-condition/exception) is SEPARATE from reading level (SIMPLE=short plain sentences, STANDARD=exam-standard formal, ADVANCED=concise technical/statutory phrasing).
-                8. Choose ONE excerpt block as the primary citation source and copy BOTH "citationPage" (from `page=`) and "citationClause" (verbatim from `clause=`) from that EXACT SAME excerpt header line. NEVER pair `page=` from one excerpt with `clause=` from another excerpt, and NEVER replace the header `clause=` string with a different heading from inside the excerpt body.
+                8. Choose ONE excerpt block as the primary citation source and return its exact integer "citationChunkId" from `chunkId=` in that excerpt's header line. Also return "citationClause" as the specific rule/clause heading visible inside that exact chunk (or its header `clause=` value). Do NOT invent chunk IDs or headings. (Document title, page number, and official URL are resolved server-side from the matched chunk.)
                 9. Return RAW JSON ONLY (no markdown fences, no commentary) matching this exact schema:
                 {
                   "status": "ok",
@@ -44,10 +44,8 @@ public final class McqDraftPromptBuilder {
                     {"label": "C", "text": "...", "isCorrect": false, "explanation": "..."},
                     {"label": "D", "text": "...", "isCorrect": false, "explanation": "..."}
                   ],
-                  "citationDoc": "<exact document title from metadata>",
-                  "citationClause": "<exact clause= value copied verbatim from the chosen excerpt header>",
-                  "citationPage": 123,
-                  "citationUrl": "<exact officialUrl from metadata>"
+                  "citationChunkId": 123,
+                  "citationClause": "<specific rule/clause heading visible inside that chunk>"
                 }
                 """;
     }
@@ -68,7 +66,7 @@ public final class McqDraftPromptBuilder {
         sb.append("READING LEVEL: ").append(readingLevel.name()).append('\n');
         sb.append("DOCUMENT TITLE: ").append(documentTitle).append('\n');
         sb.append("OFFICIAL URL: ").append(officialUrl).append("\n\n");
-        sb.append("REFERENCE EXCERPTS (copy citationPage and citationClause verbatim from the SAME excerpt header line):\n");
+        sb.append("REFERENCE EXCERPTS (cite the exact integer chunkId= of the excerpt supporting your answer):\n");
 
         for (int i = 0; i < chunks.size(); i++) {
             VectorSearchService.ChunkSearchHit c = chunks.get(i);

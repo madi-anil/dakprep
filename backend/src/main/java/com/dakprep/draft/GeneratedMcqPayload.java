@@ -8,6 +8,7 @@ public record GeneratedMcqPayload(
         String status,
         String stem,
         List<GeneratedOption> options,
+        Long citationChunkId,
         String citationDoc,
         String citationClause,
         Integer citationPage,

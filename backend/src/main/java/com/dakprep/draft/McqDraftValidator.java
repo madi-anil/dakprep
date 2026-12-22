@@ -8,13 +8,16 @@ import org.springframework.stereotype.Component;
 
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Validates raw LLM JSON output strictly before any DRAFT question is persisted.
  * Rejects malformed JSON, "not_found" refusals, wrong option/correct counts, blank explanations,
- * invalid URLs, hallucinated page numbers, or cross-chunk (clause, page) citation mismatches.
+ * and missing or unretrieved citationChunkId values.
+ * Deterministically resolves document title, page number, and official URL server-side from the
+ * matched retrieved chunk and source metadata (never trusting LLM-transcribed page numbers).
  */
 @Component
 public class McqDraftValidator {
@@ -79,62 +82,73 @@ public class McqDraftValidator {
             throw new IllegalStateException("Draft MCQ rejected: must have exactly 1 correct option, found " + correctCount);
         }
 
-        if (isBlank(payload.citationDoc()) || isBlank(payload.citationClause()) || isBlank(payload.citationUrl())) {
-            throw new IllegalStateException("Draft MCQ rejected: incomplete citation metadata");
+        if (payload.citationChunkId() == null) {
+            throw new IllegalStateException("Draft MCQ rejected: missing citationChunkId");
         }
-        if (!payload.citationUrl().startsWith("https://") && !payload.citationUrl().startsWith("http://")) {
-            throw new IllegalStateException("Draft MCQ rejected: citationUrl must be an HTTP(S) URL");
-        }
-        if (payload.citationPage() == null || payload.citationPage() < 1) {
-            throw new IllegalStateException("Draft MCQ rejected: citationPage must be >= 1");
+        if (retrievedChunks == null || retrievedChunks.isEmpty()) {
+            throw new IllegalStateException("Draft MCQ rejected: no retrieved chunks available to resolve citationChunkId");
         }
 
-        if (!retrievedChunks.isEmpty()) {
-            Set<Integer> allowedPages = retrievedChunks.stream()
-                    .map(VectorSearchService.ChunkSearchHit::pageNumber)
-                    .collect(Collectors.toSet());
-            if (!allowedPages.contains(payload.citationPage())) {
-                throw new IllegalStateException(
-                        "Draft MCQ rejected: citationPage " + payload.citationPage()
-                                + " is not present in retrieved chunks " + allowedPages
-                );
-            }
+        VectorSearchService.ChunkSearchHit matchedChunk = retrievedChunks.stream()
+                .filter(c -> Objects.equals(c.chunkId(), payload.citationChunkId()))
+                .findFirst()
+                .orElseThrow(() -> {
+                    List<Long> allowedIds = retrievedChunks.stream()
+                            .map(VectorSearchService.ChunkSearchHit::chunkId)
+                            .toList();
+                    return new IllegalStateException(
+                            "Draft MCQ rejected: citationChunkId " + payload.citationChunkId()
+                                    + " is not present in retrieved chunks " + allowedIds
+                    );
+                });
 
-            String normalizedClaimedClause = normalizeClause(payload.citationClause());
-            boolean sameChunkMatch = retrievedChunks.stream().anyMatch(c ->
-                    c.pageNumber() == payload.citationPage()
-                            && normalizeClause(c.clauseRef()).equalsIgnoreCase(normalizedClaimedClause)
-            );
-            if (!sameChunkMatch) {
-                String availablePairs = retrievedChunks.stream()
-                        .map(c -> "(p." + c.pageNumber() + ", \"" + normalizeClause(c.clauseRef()) + "\")")
-                        .distinct()
-                        .collect(Collectors.joining(", "));
-                throw new IllegalStateException(
-                        "Draft MCQ rejected: citation (p." + payload.citationPage()
-                                + ", \"" + normalizedClaimedClause + "\") does not match any single retrieved chunk; available pairs: ["
-                                + availablePairs + "]"
-                );
-            }
+        if (isBlank(expectedDocumentTitle) || isBlank(expectedOfficialUrl)) {
+            throw new IllegalStateException("Draft MCQ rejected: source document metadata is incomplete");
         }
-        if (expectedDocumentTitle != null && !payload.citationDoc().trim().equalsIgnoreCase(expectedDocumentTitle.trim())) {
-            throw new IllegalStateException(
-                    "Draft MCQ rejected: citationDoc '" + payload.citationDoc()
-                            + "' does not match source document '" + expectedDocumentTitle + "'"
-            );
-        }
-        if (expectedOfficialUrl != null && !payload.citationUrl().trim().equalsIgnoreCase(expectedOfficialUrl.trim())) {
-            throw new IllegalStateException(
-                    "Draft MCQ rejected: citationUrl does not match manifest official URL"
-            );
+        String resolvedUrl = expectedOfficialUrl.trim();
+        if (!resolvedUrl.startsWith("https://") && !resolvedUrl.startsWith("http://")) {
+            throw new IllegalStateException("Draft MCQ rejected: source officialUrl must be an HTTP(S) URL");
         }
 
-        return payload;
+        String resolvedDoc = expectedDocumentTitle.trim();
+        int resolvedPage = matchedChunk.pageNumber();
+        String resolvedClause = resolveClause(payload.citationClause(), matchedChunk);
+
+        return new GeneratedMcqPayload(
+                payload.status(),
+                payload.stem(),
+                payload.options(),
+                matchedChunk.chunkId(),
+                resolvedDoc,
+                resolvedClause,
+                resolvedPage,
+                resolvedUrl
+        );
     }
 
-    private static String normalizeClause(String value) {
+    private static String resolveClause(String claimedClause, VectorSearchService.ChunkSearchHit matchedChunk) {
+        String fallbackClause = normalizeWhitespace(matchedChunk.clauseRef());
+        if (fallbackClause.isEmpty()) {
+            fallbackClause = "UNSPECIFIED";
+        }
+        String normalizedClaimed = normalizeWhitespace(claimedClause);
+        if (normalizedClaimed.isEmpty()) {
+            return fallbackClause;
+        }
+
+        String claimedLower = normalizedClaimed.toLowerCase(Locale.ROOT);
+        String chunkClauseLower = fallbackClause.toLowerCase(Locale.ROOT);
+        String chunkTextLower = normalizeWhitespace(matchedChunk.content()).toLowerCase(Locale.ROOT);
+
+        if (chunkClauseLower.contains(claimedLower) || chunkTextLower.contains(claimedLower)) {
+            return normalizedClaimed;
+        }
+        return fallbackClause;
+    }
+
+    private static String normalizeWhitespace(String value) {
         if (value == null || value.isBlank()) {
-            return "UNSPECIFIED";
+            return "";
         }
         return value.trim().replaceAll("\\s+", " ");
     }
