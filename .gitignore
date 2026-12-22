@@ -25,3 +25,7 @@ backend/target/
 # Eval outputs (ignore local benchmark outputs and scratch files)
 eval-results/
 eval-results/*.tmp
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
