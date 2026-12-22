@@ -1,0 +1,194 @@
+[
+  {
+    "id": "EN-01",
+    "ruleId": "NOMINATION-EFFECT",
+    "language": "en",
+    "query": "From which date does a nomination or its variation take effect in Finacle CBS, and how is nomination status printed in the passbook?",
+    "expectedPages": [43],
+    "expectedChunkIndexes": [46]
+  },
+  {
+    "id": "HI-01",
+    "ruleId": "NOMINATION-EFFECT",
+    "language": "hi",
+    "query": "फिनेकल सीबीएस सॉफ्टवेयर में नामांकन या उसका परिवर्तन किस तारीख से प्रभावी होता है और पासबुक में नामांकन की स्थिति कैसे मुद्रित होती है?",
+    "expectedPages": [43],
+    "expectedChunkIndexes": [46]
+  },
+  {
+    "id": "EN-02",
+    "ruleId": "TRANSFER-BO",
+    "language": "en",
+    "query": "What procedure is followed by the Account Office and BPM after receiving a transfer of account application from a Branch Office?",
+    "expectedPages": [57],
+    "expectedChunkIndexes": [61]
+  },
+  {
+    "id": "HI-02",
+    "ruleId": "TRANSFER-BO",
+    "language": "hi",
+    "query": "शाखा डाकघर से खाता स्थानांतरण का आवेदन प्राप्त होने पर लेखा कार्यालय और शाखा डाकपाल (BPM) द्वारा क्या प्रक्रिया अपनाई जाती है?",
+    "expectedPages": [57],
+    "expectedChunkIndexes": [61]
+  },
+  {
+    "id": "EN-03",
+    "ruleId": "TDS-194N",
+    "language": "en",
+    "query": "What are the post office responsibilities for TDS deduction under Section 194N, updating Form 15G/15H and PAN, and printing the Consolidated Interest Certificate in HPR menu?",
+    "expectedPages": [87],
+    "expectedChunkIndexes": [95]
+  },
+  {
+    "id": "HI-03",
+    "ruleId": "TDS-194N",
+    "language": "hi",
+    "query": "धारा 194N के तहत टीडीएस कटौती के लिए फॉर्म 15G/15H और पैन अपडेट करने तथा HPR मेन्यू से समेकित ब्याज प्रमाणपत्र प्रिंट करने की डाकघर की क्या जिम्मेदारी है?",
+    "expectedPages": [87],
+    "expectedChunkIndexes": [95]
+  },
+  {
+    "id": "EN-04",
+    "ruleId": "SILENT-REVIVAL",
+    "language": "en",
+    "query": "Which office is authorized to revive a silent savings account standing at a BO or SO, and how are account maintenance fee deductions intimated?",
+    "expectedPages": [120, 121],
+    "expectedChunkIndexes": [132, 133]
+  },
+  {
+    "id": "HI-04",
+    "ruleId": "SILENT-REVIVAL",
+    "language": "hi",
+    "query": "साइलेंट (निष्क्रिय) बचत खाते को पुनर्जीवित करने का अधिकार केवल किस कार्यालय को है और खाता रखरखाव शुल्क की कटौती की सूचना कैसे दी जाती है?",
+    "expectedPages": [120, 121],
+    "expectedChunkIndexes": [132, 133]
+  },
+  {
+    "id": "EN-05",
+    "ruleId": "MIS-JOINT-LIMIT",
+    "language": "en",
+    "query": "How is an individual depositor's investment share calculated across single and joint Monthly Income Scheme (MIS) accounts?",
+    "expectedPages": [183],
+    "expectedChunkIndexes": [196]
+  },
+  {
+    "id": "HI-05",
+    "ruleId": "MIS-JOINT-LIMIT",
+    "language": "hi",
+    "query": "मासिक आय योजना (MIS) के एकल और संयुक्त खातों में किसी जमाकर्ता के व्यक्तिगत निवेश हिस्से की गणना कैसे की जाती है?",
+    "expectedPages": [183],
+    "expectedChunkIndexes": [196]
+  },
+  {
+    "id": "EN-06",
+    "ruleId": "SCSS-DEPOSIT-CAP",
+    "language": "en",
+    "query": "What is the maximum deposit restriction in Senior Citizens Savings Scheme (SCSS) for retired employees relative to retirement benefits and thirty lakhs?",
+    "expectedPages": [190],
+    "expectedChunkIndexes": [203]
+  },
+  {
+    "id": "HI-06",
+    "ruleId": "SCSS-DEPOSIT-CAP",
+    "language": "hi",
+    "query": "वरिष्ठ नागरिक बचत योजना (SCSS) में सेवानिवृत्ति लाभ या तीस लाख रुपये में से अधिकतम जमा सीमा क्या होती है?",
+    "expectedPages": [190],
+    "expectedChunkIndexes": [203]
+  },
+  {
+    "id": "EN-07",
+    "ruleId": "PPF-ELIGIBILITY",
+    "language": "en",
+    "query": "Who is eligible to open a Public Provident Fund (PPF) account, including on behalf of a minor or person with mental illness?",
+    "expectedPages": [200],
+    "expectedChunkIndexes": [214]
+  },
+  {
+    "id": "HI-07",
+    "ruleId": "PPF-ELIGIBILITY",
+    "language": "hi",
+    "query": "लोक भविष्य निधि (PPF) खाता खोलने के लिए कौन पात्र है, जिसमें नाबालिग या मानसिक रूप से बीमार व्यक्ति की ओर से खाता खोलना भी शामिल है?",
+    "expectedPages": [200],
+    "expectedChunkIndexes": [214]
+  },
+  {
+    "id": "EN-08",
+    "ruleId": "SSA-OPENING-AGE",
+    "language": "en",
+    "query": "What is the maximum age limit of a girl child to open a Sukanya Samriddhi Account under the 2019 scheme, and who can open it?",
+    "expectedPages": [215],
+    "expectedChunkIndexes": [229]
+  },
+  {
+    "id": "HI-08",
+    "ruleId": "SSA-OPENING-AGE",
+    "language": "hi",
+    "query": "सुकन्या समृद्धि खाता किस अधिकतम आयु तक की बालिका के नाम पर और किसके द्वारा खोला जा सकता है?",
+    "expectedPages": [215],
+    "expectedChunkIndexes": [229]
+  },
+  {
+    "id": "EN-09",
+    "ruleId": "KVP-MIN-DEPOSIT",
+    "language": "en",
+    "query": "What is the minimum deposit, multiple, and maximum limit in Kisan Vikas Patra (KVP) after SB Order 13/2019, and what happens on maturity?",
+    "expectedPages": [260],
+    "expectedChunkIndexes": [273]
+  },
+  {
+    "id": "HI-09",
+    "ruleId": "KVP-MIN-DEPOSIT",
+    "language": "hi",
+    "query": "एसबी ऑर्डर 13/2019 के बाद किसान विकास पत्र (KVP) में न्यूनतम जमा राशि, गुणज और अधिकतम सीमा क्या है तथा परिपक्वता पर क्या होता है?",
+    "expectedPages": [260],
+    "expectedChunkIndexes": [273]
+  },
+  {
+    "id": "EN-10",
+    "ruleId": "NSC-BO-AUTH",
+    "language": "en",
+    "query": "Since when are Branch Post Offices authorized to open NSC (VIII Issue) accounts, and what is the minimum deposit amount?",
+    "expectedPages": [261],
+    "expectedChunkIndexes": [274]
+  },
+  {
+    "id": "HI-10",
+    "ruleId": "NSC-BO-AUTH",
+    "language": "hi",
+    "query": "शाखा डाकघरों (BO) को एनएससी (VIII निर्गम) खाते खोलने के लिए कब से अधिकृत किया गया है और इसमें न्यूनतम जमा राशि कितनी है?",
+    "expectedPages": [261],
+    "expectedChunkIndexes": [274]
+  },
+  {
+    "id": "EN-11",
+    "ruleId": "DEATH-CLAIM-NOMINEE",
+    "language": "en",
+    "query": "How should a nominee apply for a death claim settlement, and what documents including original death certificate or photocopy are required?",
+    "expectedPages": [295],
+    "expectedChunkIndexes": [308]
+  },
+  {
+    "id": "HI-11",
+    "ruleId": "DEATH-CLAIM-NOMINEE",
+    "language": "hi",
+    "query": "जमाकर्ता की मृत्यु होने पर नामित व्यक्ति (नॉमिनी) मृत्यु दावा कैसे दाखिल करे और मूल मृत्यु प्रमाणपत्र या फोटोकॉपी से संबंधित क्या नियम है?",
+    "expectedPages": [295],
+    "expectedChunkIndexes": [308]
+  },
+  {
+    "id": "EN-12",
+    "ruleId": "APY-GDS-ENROLL",
+    "language": "en",
+    "query": "Can Gramin Dak Sevaks (GDS) aged 18 to 40 enrolled in SBDS join Atal Pension Yojana (APY) for guaranteed pension after age 60?",
+    "expectedPages": [350],
+    "expectedChunkIndexes": [363]
+  },
+  {
+    "id": "HI-12",
+    "ruleId": "APY-GDS-ENROLL",
+    "language": "hi",
+    "query": "क्या 18 से 40 वर्ष आयु वर्ग के वे ग्रामीण डाक सेवक (GDS) जो SBDS में नामांकित हैं, 60 वर्ष के बाद गारंटीड पेंशन के लिए अटल पेंशन योजना (APY) में शामिल हो सकते हैं?",
+    "expectedPages": [350],
+    "expectedChunkIndexes": [363]
+  }
+]

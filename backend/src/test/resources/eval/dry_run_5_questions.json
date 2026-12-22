@@ -1,0 +1,52 @@
+[
+  {
+    "id": "DRY-01",
+    "ruleCode": "NOMINATION-EFFECT",
+    "topic": "From which date does a nomination or its variation take effect in Finacle CBS, and how is nomination status printed in the passbook?",
+    "language": "en",
+    "difficultyLevel": 1,
+    "readingLevel": "SIMPLE",
+    "expectedPages": [43],
+    "requiredFactKeywords": ["finacle", "entry", "entered", "passbook"]
+  },
+  {
+    "id": "DRY-02",
+    "ruleCode": "TDS-194N",
+    "topic": "Post office responsibility under Section 194N TDS deductions for updating Form 15G/15H and PAN and penalty under Section 272B",
+    "language": "en",
+    "difficultyLevel": 2,
+    "readingLevel": "STANDARD",
+    "expectedPages": [87],
+    "requiredFactKeywords": ["194n", "15g", "272b", "pan"]
+  },
+  {
+    "id": "DRY-03",
+    "ruleCode": "SILENT-REVIVAL",
+    "topic": "Which office is authorized to revive a silent savings account standing at a BO or SO?",
+    "language": "en",
+    "difficultyLevel": 1,
+    "readingLevel": "SIMPLE",
+    "expectedPages": [120, 121],
+    "requiredFactKeywords": ["ho", "head office", "silent"]
+  },
+  {
+    "id": "DRY-04",
+    "ruleCode": "SSA-OPENING-AGE",
+    "topic": "Maximum age limit of a girl child to open a Sukanya Samriddhi Account under the 2019 scheme",
+    "language": "en",
+    "difficultyLevel": 1,
+    "readingLevel": "STANDARD",
+    "expectedPages": [215],
+    "requiredFactKeywords": ["ten", "10", "girl"]
+  },
+  {
+    "id": "DRY-05",
+    "ruleCode": "KVP-MIN-DEPOSIT",
+    "topic": "Minimum deposit amount, multiples, and maximum limit in Kisan Vikas Patra (KVP) after SB Order 13/2019",
+    "language": "en",
+    "difficultyLevel": 2,
+    "readingLevel": "STANDARD",
+    "expectedPages": [260],
+    "requiredFactKeywords": ["1000", "100", "no maximum"]
+  }
+]

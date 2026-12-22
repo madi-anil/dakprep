@@ -1,0 +1,43 @@
+spring:
+  application:
+    name: dakprep-backend
+  config:
+    import:
+      - optional:file:../.env[.properties]
+      - optional:file:.env[.properties]
+  profiles:
+    active: ${AI_PROVIDER:gemini}
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/postprep}
+    username: ${DB_USER:postprep}
+    password: ${DB_PASS:}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  autoconfigure:
+    exclude:
+      # Embedding uses GeminiChunkEmbeddingClient directly with GEMINI_API_KEY (no Vertex AI project-id required).
+      - org.springframework.ai.model.google.genai.autoconfigure.embedding.GoogleGenAiEmbeddingConnectionAutoConfiguration
+      - org.springframework.ai.model.google.genai.autoconfigure.embedding.GoogleGenAiTextEmbeddingAutoConfiguration
+  ai:
+    # Disable auto-configured embedding beans; Step 5/6 invoke GeminiChunkEmbeddingClient explicitly.
+    model:
+      embedding: none
+
+server:
+  port: ${SERVER_PORT:8080}
+
+dakprep:
+  ai:
+    provider: ${AI_PROVIDER:gemini}
+  embedding:
+    # Do NOT lock permanently in .env until Step 5 bilingual retrieval results are approved.
+    model: ${EMBEDDING_MODEL:TBD_AFTER_PHASE2_RETRIEVAL_TEST}
+    model-version: ${EMBEDDING_MODEL_VERSION:TBD}
+    dimensions: ${EMBEDDING_DIMENSIONS:768}
+    batch-size: ${EMBEDDING_BATCH_SIZE:50}

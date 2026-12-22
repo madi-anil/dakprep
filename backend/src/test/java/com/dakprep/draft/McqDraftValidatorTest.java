@@ -1,0 +1,206 @@
+package com.dakprep.draft;
+
+import com.dakprep.embedding.VectorSearchService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class McqDraftValidatorTest {
+
+    private static final String DOC = "POSB CBS Manual, 2026 Part-I";
+    private static final String URL = "https://www.indiapost.gov.in/documents/guidelines";
+
+    private final McqDraftValidator validator = new McqDraftValidator(new ObjectMapper());
+    private final List<VectorSearchService.ChunkSearchHit> chunks = List.of(
+            new VectorSearchService.ChunkSearchHit(10L, 46, 43, "Rule 12", 0.1, 0.9, "Nomination takes effect...")
+    );
+
+    @Test
+    void acceptsWellFormedGroundedMcqEvenWithMarkdownJsonFence() {
+        String raw = """
+                ```json
+                {
+                  "status": "ok",
+                  "stem": "When does a nomination take effect in Finacle CBS?",
+                  "options": [
+                    {"label": "A", "text": "Date of entry in Finacle CBS", "isCorrect": true, "explanation": "Matches CBS manual."},
+                    {"label": "B", "text": "End of financial year", "isCorrect": false, "explanation": "Not stated in rule."},
+                    {"label": "C", "text": "Next calendar month", "isCorrect": false, "explanation": "Not stated in rule."},
+                    {"label": "D", "text": "Only after maturity", "isCorrect": false, "explanation": "Contradicts rule."}
+                  ],
+                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
+                  "citationClause": "Rule 12",
+                  "citationPage": 43,
+                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                }
+                ```
+                """;
+
+        GeneratedMcqPayload parsed = validator.parseAndValidate(raw, chunks, DOC, URL);
+        assertThat(parsed.options()).hasSize(4);
+        assertThat(parsed.citationPage()).isEqualTo(43);
+    }
+
+    @Test
+    void rejectsMalformedJsonAndNotFoundResponses() {
+        assertThatThrownBy(() -> validator.parseAndValidate("{not json", chunks, DOC, URL))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Malformed MCQ JSON");
+
+        assertThatThrownBy(() -> validator.parseAndValidate("{\"status\":\"not_found\"}", chunks, DOC, URL))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("not_found");
+    }
+
+    @Test
+    void rejectsHallucinatedPageAndMultipleCorrectOptions() {
+        String badPage = """
+                {
+                  "status": "ok",
+                  "stem": "Sample?",
+                  "options": [
+                    {"label": "A", "text": "1", "isCorrect": true, "explanation": "e1"},
+                    {"label": "B", "text": "2", "isCorrect": false, "explanation": "e2"},
+                    {"label": "C", "text": "3", "isCorrect": false, "explanation": "e3"},
+                    {"label": "D", "text": "4", "isCorrect": false, "explanation": "e4"}
+                  ],
+                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
+                  "citationClause": "Rule 12",
+                  "citationPage": 999,
+                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                }
+                """;
+        assertThatThrownBy(() -> validator.parseAndValidate(badPage, chunks, DOC, URL))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("citationPage 999");
+
+        String twoCorrect = badPage
+                .replace("\"citationPage\": 999", "\"citationPage\": 43")
+                .replace("\"text\": \"2\", \"isCorrect\": false", "\"text\": \"2\", \"isCorrect\": true");
+        assertThatThrownBy(() -> validator.parseAndValidate(twoCorrect, chunks, DOC, URL))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("exactly 1 correct option");
+    }
+
+    @Test
+    void buildChatOptionsEnforcesAtLeast2048OutputTokensAndJsonMode() {
+        ChatOptions geminiOpts = McqDraftService.buildChatOptions("gemini");
+        assertThat(geminiOpts).isInstanceOf(GoogleGenAiChatOptions.class);
+        GoogleGenAiChatOptions g = (GoogleGenAiChatOptions) geminiOpts;
+        assertThat(g.getMaxOutputTokens()).isGreaterThanOrEqualTo(2048);
+        assertThat(g.getTemperature()).isEqualTo(0.2);
+        assertThat(g.getResponseMimeType()).isEqualTo("application/json");
+
+        ChatOptions ollamaOpts = McqDraftService.buildChatOptions("ollama");
+        assertThat(ollamaOpts).isInstanceOf(OllamaChatOptions.class);
+        OllamaChatOptions o = (OllamaChatOptions) ollamaOpts;
+        assertThat(o.getNumPredict()).isGreaterThanOrEqualTo(2048);
+        assertThat(o.getTemperature()).isEqualTo(0.2);
+        assertThat(o.getFormat()).isEqualTo("json");
+
+        ChatOptions fallbackOpts = McqDraftService.buildChatOptions("other");
+        assertThat(fallbackOpts.getMaxTokens()).isGreaterThanOrEqualTo(2048);
+        assertThat(fallbackOpts.getTemperature()).isEqualTo(0.2);
+    }
+
+    @Test
+    void rejectsTruncatedMidStringJsonAndAcceptsBilingualHindiJson() {
+        String truncatedDry05Style = """
+                {"status":"ok","stem":"Minimum deposit in KVP?","options":[{"label":"A","text":"Rs. 1000","isCorrect":true,"explanation":"Per SB Order 13/2019, minimum is Rs. 1000 and no max
+                """;
+        assertThatThrownBy(() -> validator.parseAndValidate(truncatedDry05Style, chunks, DOC, URL))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Malformed MCQ JSON");
+
+        String hindiValid = """
+                {
+                  "status": "ok",
+                  "stem": "फिनेकल सीबीएस में नामांकन किस तिथि से प्रभावी होता है?",
+                  "options": [
+                    {"label": "A", "text": "प्रविष्टि की तिथि से", "isCorrect": true, "explanation": "नियम 12(3) के अनुसार नामांकन फिनेकल सीबीएस में प्रविष्टि की तिथि से प्रभावी होता है।"},
+                    {"label": "B", "text": "आवेदन जमा करने से पहले", "isCorrect": false, "explanation": "यह नियम के विरुद्ध है।"},
+                    {"label": "C", "text": "वित्तीय वर्ष के अंत से", "isCorrect": false, "explanation": "नियम में ऐसा उल्लेख नहीं है।"},
+                    {"label": "D", "text": "परिपक्वता के बाद", "isCorrect": false, "explanation": "यह गलत विकल्प है।"}
+                  ],
+                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
+                  "citationClause": "Rule 12",
+                  "citationPage": 43,
+                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                }
+                """;
+        GeneratedMcqPayload parsed = validator.parseAndValidate(hindiValid, chunks, DOC, URL);
+        assertThat(parsed.options()).hasSize(4);
+        assertThat(parsed.stem()).contains("फिनेकल सीबीएस");
+    }
+
+    @Test
+    void rejectsCrossChunkClauseAndPageMismatch() {
+        List<VectorSearchService.ChunkSearchHit> kvpChunks = List.of(
+                new VectorSearchService.ChunkSearchHit(273L, 272, 259, "153. Salient Features", 0.12, 0.88,
+                        "Kisan Vikas Patras salient features..."),
+                new VectorSearchService.ChunkSearchHit(274L, 273, 260, "155. Deposits", 0.08, 0.92,
+                        "Minimum deposit in KVP scheme is Rs. 1000/- and no maximum limit is fixed.")
+        );
+
+        String crossChunkMismatch = """
+                {
+                  "status": "ok",
+                  "stem": "What is the minimum deposit in KVP after SB Order 13/2019?",
+                  "options": [
+                    {"label": "A", "text": "Rs. 500", "isCorrect": false, "explanation": "Not stated in rule."},
+                    {"label": "B", "text": "Rs. 1000", "isCorrect": true, "explanation": "Minimum deposit is Rs. 1000."},
+                    {"label": "C", "text": "Rs. 5000", "isCorrect": false, "explanation": "Not stated in rule."},
+                    {"label": "D", "text": "Rs. 10000", "isCorrect": false, "explanation": "Not stated in rule."}
+                  ],
+                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
+                  "citationClause": "155. Deposits",
+                  "citationPage": 259,
+                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                }
+                """;
+
+        assertThatThrownBy(() -> validator.parseAndValidate(crossChunkMismatch, kvpChunks, DOC, URL))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("does not match any single retrieved chunk")
+                .hasMessageContaining("p.259")
+                .hasMessageContaining("155. Deposits");
+    }
+
+    @Test
+    void acceptsMatchingSameChunkClauseAndPageWithWhitespaceOrCaseDifference() {
+        List<VectorSearchService.ChunkSearchHit> kvpChunks = List.of(
+                new VectorSearchService.ChunkSearchHit(273L, 272, 259, "153. Salient Features", 0.12, 0.88,
+                        "Kisan Vikas Patras salient features..."),
+                new VectorSearchService.ChunkSearchHit(274L, 273, 260, "155. Deposits", 0.08, 0.92,
+                        "Minimum deposit in KVP scheme is Rs. 1000/- and no maximum limit is fixed.")
+        );
+
+        String sameChunk = """
+                {
+                  "status": "ok",
+                  "stem": "What is the minimum deposit in KVP after SB Order 13/2019?",
+                  "options": [
+                    {"label": "A", "text": "Rs. 500", "isCorrect": false, "explanation": "Not stated in rule."},
+                    {"label": "B", "text": "Rs. 1000", "isCorrect": true, "explanation": "Minimum deposit is Rs. 1000."},
+                    {"label": "C", "text": "Rs. 5000", "isCorrect": false, "explanation": "Not stated in rule."},
+                    {"label": "D", "text": "Rs. 10000", "isCorrect": false, "explanation": "Not stated in rule."}
+                  ],
+                  "citationDoc": "POSB CBS Manual, 2026 Part-I",
+                  "citationClause": "  155.   deposits  ",
+                  "citationPage": 260,
+                  "citationUrl": "https://www.indiapost.gov.in/documents/guidelines"
+                }
+                """;
+
+        GeneratedMcqPayload parsed = validator.parseAndValidate(sameChunk, kvpChunks, DOC, URL);
+        assertThat(parsed.citationPage()).isEqualTo(260);
+        assertThat(parsed.citationClause().trim()).isEqualToIgnoringCase("155.   deposits");
+    }
+}

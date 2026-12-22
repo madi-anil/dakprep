@@ -22,5 +22,6 @@ backend/target/
 .vscode/
 .DS_Store
 
-# Eval scratch outputs (keep committed benchmark results in eval-results/ if desired)
+# Eval outputs (ignore local benchmark outputs and scratch files)
+eval-results/
 eval-results/*.tmp
