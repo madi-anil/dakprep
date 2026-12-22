@@ -1,11 +1,15 @@
 package com.dakprep.question;
 
+import com.dakprep.ingest.ManifestEntry;
+import com.dakprep.pyq.ManifestIndex;
+import com.dakprep.pyq.PyqIngestionPolicyValidator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -196,5 +200,93 @@ class QuestionVerificationServiceTest {
                 "https://www.indiapost.gov.in"
         )).isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("track");
+    }
+
+    @Test
+    void wiredPolicyValidatorBlocksVerificationOnMojibakeOrMismatchedUrl() {
+        ManifestEntry cbs = new ManifestEntry(
+                "cbs2026 Part-I.pdf",
+                "POSB CBS Manual, 2026 Part-I",
+                "https://www.indiapost.gov.in/documents/guidelines",
+                LocalDate.of(2026, 11, 17),
+                "2026-Part-I",
+                "14291118696898EA338FAE8E2D20F526DCED319AF3E38464CA766314620BD246",
+                "YES",
+                "Active"
+        );
+        QuestionVerificationService guardedService = new QuestionVerificationService(
+                questionRepository,
+                questionReviewRepository,
+                new PyqIngestionPolicyValidator(new ManifestIndex(List.of(cbs)))
+        );
+
+        Question badQuestion = new Question(
+                null,
+                Set.of(ExamTrack.MTS),
+                null,
+                LanguageCode.HI,
+                1,
+                ReadingLevel.SIMPLE,
+                "नामांकन \uFFFD प्रश्न?",
+                "POSB CBS Manual, 2026 Part-I",
+                "Rule 12",
+                43,
+                "https://www.indiapost.gov.in/documents/guidelines"
+        );
+        badQuestion.addOption(new QuestionOption(OptionLabel.A, "A", true, "r", OptionApprovalStatus.APPROVED));
+        badQuestion.addOption(new QuestionOption(OptionLabel.B, "B", false, "r", OptionApprovalStatus.APPROVED));
+        badQuestion.addOption(new QuestionOption(OptionLabel.C, "C", false, "r", OptionApprovalStatus.APPROVED));
+        badQuestion.addOption(new QuestionOption(OptionLabel.D, "D", false, "r", OptionApprovalStatus.APPROVED));
+
+        List<QuestionReview> stored = new ArrayList<>();
+        when(questionRepository.findById(7L)).thenReturn(Optional.of(badQuestion));
+        when(questionReviewRepository.existsByQuestionIdAndCheckerIdIgnoreCase(any(), any())).thenReturn(false);
+        when(questionReviewRepository.save(any(QuestionReview.class))).thenAnswer(inv -> {
+            QuestionReview r = inv.getArgument(0);
+            stored.add(r);
+            return r;
+        });
+        when(questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(7L)).thenReturn(stored);
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        guardedService.recordReview(7L, "checker_a", ReviewDecision.APPROVED, "Rule 12", "ok");
+        assertThatThrownBy(() -> guardedService.recordReview(7L, "checker_b", ReviewDecision.APPROVED, "Rule 12", "ok"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("ERR_NON_UTF8_ENCODING");
+    }
+
+    @Test
+    void wiredPolicyValidatorAllowsValidManifestedQuestionToVerify() {
+        ManifestEntry cbs = new ManifestEntry(
+                "cbs2026 Part-I.pdf",
+                "POSB CBS Manual, 2026 Part-I",
+                "https://www.indiapost.gov.in/documents/guidelines",
+                LocalDate.of(2026, 11, 17),
+                "2026-Part-I",
+                "14291118696898EA338FAE8E2D20F526DCED319AF3E38464CA766314620BD246",
+                "YES",
+                "Active"
+        );
+        QuestionVerificationService guardedService = new QuestionVerificationService(
+                questionRepository,
+                questionReviewRepository,
+                new PyqIngestionPolicyValidator(new ManifestIndex(List.of(cbs)))
+        );
+
+        Question validQuestion = buildValidQuestion(OptionApprovalStatus.APPROVED, false);
+        List<QuestionReview> stored = new ArrayList<>();
+        when(questionRepository.findById(8L)).thenReturn(Optional.of(validQuestion));
+        when(questionReviewRepository.existsByQuestionIdAndCheckerIdIgnoreCase(any(), any())).thenReturn(false);
+        when(questionReviewRepository.save(any(QuestionReview.class))).thenAnswer(inv -> {
+            QuestionReview r = inv.getArgument(0);
+            stored.add(r);
+            return r;
+        });
+        when(questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(8L)).thenReturn(stored);
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        guardedService.recordReview(8L, "checker_a", ReviewDecision.APPROVED, "Rule 12(1)", "ok");
+        Question verified = guardedService.recordReview(8L, "checker_b", ReviewDecision.APPROVED, "Rule 12(1)", "ok");
+        assertThat(verified.getStatus()).isEqualTo(QuestionStatus.VERIFIED);
     }
 }

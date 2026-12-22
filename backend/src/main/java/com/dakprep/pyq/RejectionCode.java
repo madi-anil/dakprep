@@ -1,0 +1,20 @@
+package com.dakprep.pyq;
+
+/**
+ * Canonical rejection codes defined in docs/agent-runs/02_pyq_ingestion_policy.md.
+ */
+public enum RejectionCode {
+    ERR_UNTRUSTED_ORIGIN,
+    ERR_INVALID_OFFICIAL_URL,
+    ERR_COMMERCIAL_SOURCE_BLOCKED,
+    ERR_EXTERNAL_KEY_LEAK,
+    ERR_MISSING_MANIFEST_DOC,
+    ERR_PENDING_COPY_TEST,
+    ERR_LOW_OCR,
+    ERR_MISSING_CITATION_LOCATOR,
+    ERR_RULE_RECHECK_REQUIRED,
+    ERR_INCOMPLETE_DUAL_CHECK,
+    ERR_NON_UTF8_ENCODING,
+    ERR_DUPLICATE_CONTENT_HASH,
+    ERR_UNCONFIRMED_PRODUCT_RULE
+}

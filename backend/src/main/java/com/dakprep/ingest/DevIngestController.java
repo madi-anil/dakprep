@@ -1,5 +1,6 @@
 package com.dakprep.ingest;
 
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -13,6 +14,7 @@ import java.util.Map;
  * Dev-only ingestion trigger for Phase 2 walking skeleton.
  * Only permits cbs2026 Part-I.pdf and validates SHA-256 against sources_manifest.csv.
  */
+@Profile("!prod")
 @RestController
 @RequestMapping("/api/dev/ingest")
 public class DevIngestController {

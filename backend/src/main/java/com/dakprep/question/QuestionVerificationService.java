@@ -1,12 +1,23 @@
 package com.dakprep.question;
 
+import com.dakprep.ingest.ManifestEntry;
+import com.dakprep.pyq.CheckerStatus;
+import com.dakprep.pyq.ExtractionMethod;
+import com.dakprep.pyq.PyqIngestionPolicyValidator;
+import com.dakprep.pyq.PyqValidationResult;
+import com.dakprep.pyq.SourceOriginType;
+import com.dakprep.pyq.StalenessFlag;
+import com.dakprep.pyq.VerifiedQuestionCandidate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -15,13 +26,24 @@ public class QuestionVerificationService {
 
     private final QuestionRepository questionRepository;
     private final QuestionReviewRepository questionReviewRepository;
+    private final PyqIngestionPolicyValidator policyValidator;
 
     public QuestionVerificationService(
             QuestionRepository questionRepository,
             QuestionReviewRepository questionReviewRepository
     ) {
+        this(questionRepository, questionReviewRepository, null);
+    }
+
+    @Autowired
+    public QuestionVerificationService(
+            QuestionRepository questionRepository,
+            QuestionReviewRepository questionReviewRepository,
+            PyqIngestionPolicyValidator policyValidator
+    ) {
         this.questionRepository = questionRepository;
         this.questionReviewRepository = questionReviewRepository;
+        this.policyValidator = policyValidator;
     }
 
     /**
@@ -30,7 +52,8 @@ public class QuestionVerificationService {
      * - Duplicate review by the same checker is rejected.
      * - Rejection by either checker immediately sets status = REJECTED.
      * - Status becomes VERIFIED only when 2 distinct checkers approve (quoting the clause),
-     *   question has >= 1 track, exactly 4 options (A..D), exactly 1 correct, and all 4 options APPROVED.
+     *   question has >= 1 track, exactly 4 options (A..D), exactly 1 correct, all 4 options APPROVED,
+     *   and {@link PyqIngestionPolicyValidator} (when wired) approves the candidate.
      */
     @Transactional
     public Question recordReview(
@@ -73,8 +96,59 @@ public class QuestionVerificationService {
 
         List<QuestionReview> allReviews = questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(questionId);
         QuestionStatus nextStatus = evaluateStatus(question, allReviews);
+        if (nextStatus == QuestionStatus.VERIFIED && policyValidator != null) {
+            enforceIngestionPolicy(question);
+        }
         question.updateStatus(nextStatus);
         return questionRepository.save(question);
+    }
+
+    private void enforceIngestionPolicy(Question question) {
+        StringBuilder combinedText = new StringBuilder();
+        if (question.getStem() != null) {
+            combinedText.append(question.getStem()).append(' ');
+        }
+        for (QuestionOption option : question.getOptions()) {
+            if (option.getOptionText() != null) {
+                combinedText.append(option.getOptionText()).append(' ');
+            }
+            if (option.getExplanation() != null) {
+                combinedText.append(option.getExplanation()).append(' ');
+            }
+        }
+        Optional<ManifestEntry> entryOpt = policyValidator.findManifestEntry(question.getCitationDoc());
+        LocalDate ruleEffectiveDate = entryOpt.map(ManifestEntry::issueDate).orElse(null);
+        String manifestSha256 = entryOpt.map(ManifestEntry::sha256Hash).orElse("");
+
+        VerifiedQuestionCandidate candidate = new VerifiedQuestionCandidate(
+                question.getCitationDoc(),
+                question.getCitationClause(),
+                question.getCitationPage(),
+                ruleEffectiveDate,
+                1.0,
+                CheckerStatus.VERIFIED,
+                SourceOriginType.OFFICIAL_DOP_GOV_IN,
+                question.getCitationUrl(),
+                manifestSha256,
+                StalenessFlag.NONE,
+                Set.of(),
+                null,
+                combinedText.toString(),
+                question.getLanguage() == null ? "en" : question.getLanguage().getCode(),
+                ExtractionMethod.PDFBOX_TEXT,
+                LocalDate.now(),
+                Set.of(),
+                false,
+                null
+        );
+
+        PyqValidationResult result = policyValidator.validateForVerifiedBank(candidate);
+        if (!result.eligible()) {
+            throw new IllegalStateException(
+                    "Question " + question.getId() + " failed PYQ ingestion policy validation: "
+                            + result.rejectionCodes() + " — " + result.reasons()
+            );
+        }
     }
 
     /**

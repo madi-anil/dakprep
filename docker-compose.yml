@@ -6,6 +6,7 @@ services:
     ports:
       - "5432:5432"
     environment:
+      # DB_NAME defaults to postprep (document in .env.example; keep aligned with DB_URL).
       POSTGRES_DB: ${DB_NAME:-postprep}
       POSTGRES_USER: ${DB_USER:?DB_USER must be set in .env}
       POSTGRES_PASSWORD: ${DB_PASS:?DB_PASS must be set in .env}

@@ -1,0 +1,11 @@
+package com.dakprep.pyq;
+
+public enum SourceOriginType {
+    OFFICIAL_DOP_GOV_IN,
+    OFFICIAL_CIRCLE_NOTIFICATION,
+    EXTERNAL_BLOG_PORTAL,
+    COACHING_GUIDE,
+    COMMERCIAL_PROPRIETARY,
+    UNREGISTERED_FILE,
+    OWN_ORIGINAL
+}

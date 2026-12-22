@@ -9,6 +9,9 @@ import com.dakprep.question.QuestionRepository;
 import com.dakprep.question.QuestionStatus;
 import com.dakprep.question.QuestionVerificationService;
 import com.dakprep.question.ReviewDecision;
+import com.dakprep.source.DocumentChunk;
+import com.dakprep.source.DocumentChunkRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,20 +21,26 @@ import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
  * Exports and imports the Google Sheets 2-checker review CSV matching docs/checker_review_template.csv.
  * Always writes UTF-8 with BOM so Hindi (Devanagari) renders cleanly in Google Sheets and Excel.
+ * Neutralizes spreadsheet formula injection on export and never bulk-approves unreviewed options on import.
  */
 @Service
 public class CheckerCsvService {
 
     public static final String UTF8_BOM = "\uFEFF";
+
+    private static final Pattern EMBEDDED_FORMULA_PATTERN =
+            Pattern.compile("(\\r?\\n|\\r)([ \\t\\f\\x0B]*[=+\\-@])");
 
     public static final List<String> TEMPLATE_HEADERS = List.of(
             "question_id",
@@ -55,15 +64,32 @@ public class CheckerCsvService {
             "rejection_notes"
     );
 
+    public static final List<String> OPTION_APPROVAL_HEADERS = List.of(
+            "approval_a", "approval_b", "approval_c", "approval_d"
+    );
+
+    public static final List<String> EXTENDED_TEMPLATE_HEADERS = buildExtendedHeaders();
+
     private final QuestionRepository questionRepository;
     private final QuestionVerificationService verificationService;
+    private final DocumentChunkRepository documentChunkRepository;
 
     public CheckerCsvService(
             QuestionRepository questionRepository,
             QuestionVerificationService verificationService
     ) {
+        this(questionRepository, verificationService, null);
+    }
+
+    @Autowired
+    public CheckerCsvService(
+            QuestionRepository questionRepository,
+            QuestionVerificationService verificationService,
+            DocumentChunkRepository documentChunkRepository
+    ) {
         this.questionRepository = questionRepository;
         this.verificationService = verificationService;
+        this.documentChunkRepository = documentChunkRepository;
     }
 
     @Transactional(readOnly = true)
@@ -71,7 +97,82 @@ public class CheckerCsvService {
         List<Question> questions = statusFilter == null
                 ? questionRepository.findAll()
                 : questionRepository.findByStatus(statusFilter);
-        return exportCsv(questions, Map.of(), "", "", "");
+        Map<Long, List<Long>> chunkIdsByQuestion = resolveCitationChunkIds(questions);
+        return exportCsv(questions, chunkIdsByQuestion, "", "", "");
+    }
+
+    /**
+     * Resolves real active citation chunk IDs for each question from the chunks table using
+     * a single batched query keyed by (citation_doc, citation_page) to avoid N+1 round-trips.
+     */
+    Map<Long, List<Long>> resolveCitationChunkIds(List<Question> questions) {
+        if (documentChunkRepository == null || questions == null || questions.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> titles = new HashSet<>();
+        Set<Integer> pages = new HashSet<>();
+        List<Question> eligible = new ArrayList<>();
+        for (Question q : questions) {
+            if (q.getId() == null || q.getCitationDoc() == null || q.getCitationDoc().isBlank() || q.getCitationPage() < 1) {
+                continue;
+            }
+            titles.add(q.getCitationDoc().trim().toLowerCase(Locale.ROOT));
+            pages.add(q.getCitationPage());
+            eligible.add(q);
+        }
+        if (eligible.isEmpty()) {
+            return Map.of();
+        }
+
+        List<DocumentChunk> fetchedChunks = documentChunkRepository.findActiveBySourceTitlesAndPages(titles, pages);
+        if (fetchedChunks == null || fetchedChunks.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<DocPageKey, List<DocumentChunk>> chunksByDocPage = new HashMap<>();
+        for (DocumentChunk chunk : fetchedChunks) {
+            if (chunk.getSource() == null || chunk.getSource().getDocumentTitle() == null) {
+                continue;
+            }
+            DocPageKey key = new DocPageKey(
+                    chunk.getSource().getDocumentTitle().trim().toLowerCase(Locale.ROOT),
+                    chunk.getPageNumber()
+            );
+            chunksByDocPage.computeIfAbsent(key, ignored -> new ArrayList<>()).add(chunk);
+        }
+
+        Map<Long, List<Long>> result = new HashMap<>();
+        for (Question q : eligible) {
+            DocPageKey key = new DocPageKey(
+                    q.getCitationDoc().trim().toLowerCase(Locale.ROOT),
+                    q.getCitationPage()
+            );
+            List<DocumentChunk> pageChunks = chunksByDocPage.getOrDefault(key, List.of());
+            if (pageChunks.isEmpty()) {
+                continue;
+            }
+
+            String targetClause = normalizeClause(q.getCitationClause());
+            List<Long> matchedIds = pageChunks.stream()
+                    .filter(c -> !targetClause.isEmpty() && clauseMatches(c, targetClause))
+                    .map(DocumentChunk::getId)
+                    .filter(id -> id != null)
+                    .toList();
+
+            if (matchedIds.isEmpty()) {
+                matchedIds = pageChunks.stream()
+                        .map(DocumentChunk::getId)
+                        .filter(id -> id != null)
+                        .toList();
+            }
+            if (!matchedIds.isEmpty()) {
+                result.put(q.getId(), matchedIds);
+            }
+        }
+        return result;
+    }
+
+    private record DocPageKey(String titleLower, int pageNumber) {
     }
 
     public String exportCsv(
@@ -83,7 +184,7 @@ public class CheckerCsvService {
     ) {
         StringBuilder sb = new StringBuilder();
         sb.append(UTF8_BOM);
-        sb.append(String.join(",", TEMPLATE_HEADERS)).append("\r\n");
+        sb.append(String.join(",", EXTENDED_TEMPLATE_HEADERS)).append("\r\n");
 
         for (Question q : questions) {
             Map<OptionLabel, QuestionOption> optionMap = new EnumMap<>(OptionLabel.class);
@@ -130,6 +231,11 @@ public class CheckerCsvService {
             row.add(""); row.add(""); row.add("");
             row.add("");
             row.add("");
+            // Explicit per-option approval statuses (approval_a..d) defaulting to current status
+            for (OptionLabel label : OptionLabel.values()) {
+                QuestionOption opt = optionMap.get(label);
+                row.add(opt == null || opt.getApprovalStatus() == null ? "" : opt.getApprovalStatus().name());
+            }
 
             sb.append(row.stream().map(CheckerCsvService::escapeCsv).collect(Collectors.joining(",")))
                     .append("\r\n");
@@ -149,10 +255,16 @@ public class CheckerCsvService {
         }
 
         List<String> header = rows.getFirst().stream().map(h -> h.trim().toLowerCase(Locale.ROOT)).toList();
-        if (!header.equals(TEMPLATE_HEADERS)) {
+        boolean hasExplicitOptionApprovals;
+        if (header.equals(TEMPLATE_HEADERS)) {
+            hasExplicitOptionApprovals = false;
+        } else if (header.equals(EXTENDED_TEMPLATE_HEADERS)) {
+            hasExplicitOptionApprovals = true;
+        } else {
             throw new IllegalArgumentException("CSV headers do not match checker_review_template.csv");
         }
 
+        int expectedColumns = header.size();
         Map<String, Integer> idx = new HashMap<>();
         for (int i = 0; i < header.size(); i++) {
             idx.put(header.get(i), i);
@@ -169,9 +281,9 @@ public class CheckerCsvService {
             if (cols.stream().allMatch(String::isBlank)) {
                 continue;
             }
-            if (cols.size() != TEMPLATE_HEADERS.size()) {
+            if (cols.size() != expectedColumns) {
                 throw new IllegalArgumentException(
-                        "Row " + (r + 1) + " has " + cols.size() + " columns; expected " + TEMPLATE_HEADERS.size()
+                        "Row " + (r + 1) + " has " + cols.size() + " columns; expected " + expectedColumns
                 );
             }
 
@@ -196,24 +308,29 @@ public class CheckerCsvService {
                 );
             }
 
+            boolean hasAnyCheckerVerdict = c1Verdict != null || c2Verdict != null;
+            if (hasExplicitOptionApprovals) {
+                Map<OptionLabel, OptionApprovalStatus> explicitStatuses = parseExplicitOptionApprovals(cols, idx, r + 1);
+                for (QuestionOption opt : question.getOptions()) {
+                    OptionApprovalStatus explicit = explicitStatuses.get(opt.getOptionLabel());
+                    if (explicit != null) {
+                        if (explicit == OptionApprovalStatus.APPROVED && !hasAnyCheckerVerdict) {
+                            errors.add("Row " + (r + 1) + " (question " + questionId
+                                    + "): ignored approval_" + opt.getOptionLabel().name().toLowerCase(Locale.ROOT)
+                                    + "=APPROVED because no checker verdict is present");
+                            continue;
+                        }
+                        opt.updateApprovalStatus(explicit);
+                    }
+                }
+            }
+
+            // Never bulk-approve unreviewed options when bothApproved is true.
+            // Explicit option rejections always override to REJECTED.
             Set<OptionLabel> rejectedOptions = parseOptionLabels(rejectedLettersRaw, r + 1);
             for (QuestionOption opt : question.getOptions()) {
                 if (rejectedOptions.contains(opt.getOptionLabel())) {
                     opt.updateApprovalStatus(OptionApprovalStatus.REJECTED);
-                }
-            }
-
-            boolean bothApproved = c1Verdict == ReviewDecision.APPROVED
-                    && c2Verdict == ReviewDecision.APPROVED
-                    && !c1Name.isEmpty()
-                    && !c2Name.isEmpty()
-                    && !c1Clause.isEmpty()
-                    && !c2Clause.isEmpty()
-                    && rejectedOptions.isEmpty();
-
-            if (bothApproved) {
-                for (QuestionOption opt : question.getOptions()) {
-                    opt.updateApprovalStatus(OptionApprovalStatus.APPROVED);
                 }
             }
             questionRepository.save(question);
@@ -237,6 +354,25 @@ public class CheckerCsvService {
                 question = questionRepository.save(question);
             }
 
+            boolean bothApproved = c1Verdict == ReviewDecision.APPROVED
+                    && c2Verdict == ReviewDecision.APPROVED
+                    && !c1Name.isEmpty()
+                    && !c2Name.isEmpty()
+                    && !c1Clause.isEmpty()
+                    && !c2Clause.isEmpty()
+                    && rejectedOptions.isEmpty();
+            if (bothApproved && question.getStatus() != QuestionStatus.VERIFIED) {
+                List<OptionLabel> unapproved = question.getOptions().stream()
+                        .filter(opt -> opt.getApprovalStatus() != OptionApprovalStatus.APPROVED)
+                        .map(QuestionOption::getOptionLabel)
+                        .sorted()
+                        .toList();
+                if (!unapproved.isEmpty()) {
+                    errors.add("Row " + (r + 1) + " (question " + questionId + "): kept " + question.getStatus()
+                            + " because options " + unapproved + " are not individually APPROVED");
+                }
+            }
+
             processed++;
             switch (question.getStatus()) {
                 case VERIFIED -> verifiedCount++;
@@ -246,6 +382,52 @@ public class CheckerCsvService {
         }
 
         return new CsvImportResult(processed, verifiedCount, rejectedCount, draftCount, errors);
+    }
+
+    private static List<String> buildExtendedHeaders() {
+        List<String> all = new ArrayList<>(TEMPLATE_HEADERS);
+        all.addAll(OPTION_APPROVAL_HEADERS);
+        return List.copyOf(all);
+    }
+
+    private static Map<OptionLabel, OptionApprovalStatus> parseExplicitOptionApprovals(
+            List<String> cols,
+            Map<String, Integer> idx,
+            int rowNumber
+    ) {
+        Map<OptionLabel, OptionApprovalStatus> statuses = new EnumMap<>(OptionLabel.class);
+        for (OptionLabel label : OptionLabel.values()) {
+            String colName = "approval_" + label.name().toLowerCase(Locale.ROOT);
+            String raw = cell(cols, idx, colName);
+            if (raw.isEmpty()) {
+                continue;
+            }
+            try {
+                statuses.put(label, OptionApprovalStatus.valueOf(raw.toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException(
+                        "Row " + rowNumber + ": invalid " + colName + " '" + raw
+                                + "' (expected PENDING, APPROVED, or REJECTED)"
+                );
+            }
+        }
+        return statuses;
+    }
+
+    private static boolean clauseMatches(DocumentChunk chunk, String normalizedTargetClause) {
+        String chunkClause = normalizeClause(chunk.getClauseRef());
+        if (!chunkClause.isEmpty() && (chunkClause.contains(normalizedTargetClause) || normalizedTargetClause.contains(chunkClause))) {
+            return true;
+        }
+        String chunkContent = normalizeClause(chunk.getContent());
+        return !chunkContent.isEmpty() && chunkContent.contains(normalizedTargetClause);
+    }
+
+    private static String normalizeClause(String value) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        return value.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
     }
 
     private static String cell(List<String> cols, Map<String, Integer> idx, String name) {
@@ -293,16 +475,43 @@ public class CheckerCsvService {
         return set;
     }
 
-    private static String escapeCsv(String value) {
+    static String escapeCsv(String value) {
         if (value == null) {
             return "";
         }
-        boolean needsQuotes = value.contains(",") || value.contains("\"")
-                || value.contains("\n") || value.contains("\r");
-        if (!needsQuotes) {
-            return value;
+        String safe = value;
+        if (!safe.isEmpty()) {
+            int firstNonWs = 0;
+            while (firstNonWs < safe.length() && Character.isWhitespace(safe.charAt(firstNonWs))) {
+                firstNonWs++;
+            }
+            if (firstNonWs < safe.length()) {
+                String leading = safe.substring(0, firstNonWs);
+                String body = EMBEDDED_FORMULA_PATTERN.matcher(safe.substring(firstNonWs)).replaceAll("$1'$2");
+                safe = leading + body;
+            }
+            if (needsLeadingFormulaQuote(safe, firstNonWs)) {
+                safe = "'" + safe;
+            }
         }
-        return "\"" + value.replace("\"", "\"\"") + "\"";
+        boolean needsQuotes = safe.contains(",") || safe.contains("\"")
+                || safe.contains("\n") || safe.contains("\r");
+        if (!needsQuotes) {
+            return safe;
+        }
+        return "\"" + safe.replace("\"", "\"\"") + "\"";
+    }
+
+    private static boolean needsLeadingFormulaQuote(String safe, int firstNonWs) {
+        char first = safe.charAt(0);
+        if (first == '\t' || first == '\r' || first == '\n') {
+            return true;
+        }
+        if (firstNonWs < safe.length()) {
+            char ch = safe.charAt(firstNonWs);
+            return ch == '=' || ch == '+' || ch == '-' || ch == '@';
+        }
+        return false;
     }
 
     private static String nullSafe(String value) {

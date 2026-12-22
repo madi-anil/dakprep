@@ -1,6 +1,7 @@
 package com.dakprep.review;
 
 import com.dakprep.question.QuestionStatus;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +16,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
+@Profile("!prod")
 @RestController
 @RequestMapping("/api/dev/review")
 public class DevReviewCsvController {

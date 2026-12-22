@@ -222,4 +222,49 @@ class McqDraftValidatorTest {
         assertThat(unspecified.citationPage()).isEqualTo(9);
         assertThat(unspecified.citationClause()).isEqualTo("UNSPECIFIED");
     }
+
+    @Test
+    void enforcesHttpsGovInAndNicInAllowlistOnOfficialUrl() {
+        String validJson = """
+                {
+                  "status": "ok",
+                  "stem": "When does a nomination take effect in Finacle CBS?",
+                  "options": [
+                    {"label": "A", "text": "Date of entry", "isCorrect": true, "explanation": "Matches CBS manual."},
+                    {"label": "B", "text": "End of FY", "isCorrect": false, "explanation": "Not stated."},
+                    {"label": "C", "text": "Next month", "isCorrect": false, "explanation": "Not stated."},
+                    {"label": "D", "text": "After maturity", "isCorrect": false, "explanation": "Contradicts rule."}
+                  ],
+                  "citationChunkId": 10,
+                  "citationClause": "Rule 12"
+                }
+                """;
+
+        assertThat(McqDraftValidator.isAllowedOfficialUrl("https://gov.in/doc.pdf")).isTrue();
+        assertThat(McqDraftValidator.isAllowedOfficialUrl("https://nic.in/doc.pdf")).isTrue();
+        assertThat(McqDraftValidator.isAllowedOfficialUrl("https://www.indiapost.gov.in/documents/guidelines")).isTrue();
+        assertThat(McqDraftValidator.isAllowedOfficialUrl("https://utilities.cept.gov.in/dop/pdfbind.ashx?id=15533")).isTrue();
+        assertThat(McqDraftValidator.isAllowedOfficialUrl("https://egazette.gov.in/WriteReadData/2024/1.pdf")).isTrue();
+
+        List<String> rejectedUrls = List.of(
+                "http://www.indiapost.gov.in/documents/guidelines",
+                "https://indiapost.gov.in.evil.com/doc.pdf",
+                "https://notgov.in/doc.pdf",
+                "https://indiapost.gov.in@evil.com/doc.pdf",
+                "https://127.0.0.1/doc.pdf",
+                "https://sapost.blogspot.com/2024/post.html",
+                "https://potoolsblog.in/circular.pdf",
+                "https://.gov.in/doc.pdf"
+        );
+
+        for (String badUrl : rejectedUrls) {
+            assertThat(McqDraftValidator.isAllowedOfficialUrl(badUrl))
+                    .as("Expected URL to be rejected: %s", badUrl)
+                    .isFalse();
+            assertThatThrownBy(() -> validator.parseAndValidate(validJson, chunks, DOC, badUrl))
+                    .as("Validator must reject URL: %s", badUrl)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining(".gov.in or .nic.in");
+        }
+    }
 }

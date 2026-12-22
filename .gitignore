@@ -10,6 +10,22 @@ sources/
 # Private Permission Replies (keep outside repo; extra safety net)
 permissions/
 
+# Ad-hoc CSV exports (keep tracked manifest & review template)
+*_export*.csv
+checker_review_export*.csv
+exports/
+!sources_manifest.csv
+!docs/checker_review_template.csv
+
+# Raw scraped dumps & quarantine data
+raw_pyqs/
+scraped/
+*.dump
+
+# Local dev runtime state & temp files
+.runtime/
+*.tmp
+
 # Java / Maven
 backend/target/
 *.jar
@@ -29,3 +45,5 @@ eval-results/*.tmp
 # Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/coverage/
+*.tsbuildinfo

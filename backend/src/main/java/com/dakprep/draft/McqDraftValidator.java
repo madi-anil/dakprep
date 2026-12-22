@@ -6,11 +6,14 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Validates raw LLM JSON output strictly before any DRAFT question is persisted.
@@ -21,6 +24,10 @@ import java.util.Set;
  */
 @Component
 public class McqDraftValidator {
+
+    private static final Pattern ALLOWED_GOV_HOST_PATTERN = Pattern.compile(
+            "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)*(gov|nic)\\.in$"
+    );
 
     private final ObjectMapper objectMapper;
 
@@ -106,8 +113,10 @@ public class McqDraftValidator {
             throw new IllegalStateException("Draft MCQ rejected: source document metadata is incomplete");
         }
         String resolvedUrl = expectedOfficialUrl.trim();
-        if (!resolvedUrl.startsWith("https://") && !resolvedUrl.startsWith("http://")) {
-            throw new IllegalStateException("Draft MCQ rejected: source officialUrl must be an HTTP(S) URL");
+        if (!isAllowedOfficialUrl(resolvedUrl)) {
+            throw new IllegalStateException(
+                    "Draft MCQ rejected: source officialUrl must be an https:// URL on a .gov.in or .nic.in domain"
+            );
         }
 
         String resolvedDoc = expectedDocumentTitle.trim();
@@ -124,6 +133,39 @@ public class McqDraftValidator {
                 resolvedPage,
                 resolvedUrl
         );
+    }
+
+    /**
+     * Validates that a URL uses HTTPS with no userinfo and targets an exact {@code gov.in}/{@code nic.in}
+     * host or a proper subdomain ({@code *.gov.in}, {@code *.nic.in}). Rejects plain HTTP, spoofed suffixes
+     * like {@code indiapost.gov.in.evil.com}, userinfo tricks, IP literals, and non-official blog domains.
+     */
+    public static boolean isAllowedOfficialUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return false;
+        }
+        String trimmed = url.trim();
+        URI uri;
+        try {
+            uri = new URI(trimmed);
+        } catch (URISyntaxException ex) {
+            return false;
+        }
+        if (uri.getScheme() == null || !"https".equalsIgnoreCase(uri.getScheme())) {
+            return false;
+        }
+        if (uri.getRawUserInfo() != null) {
+            return false;
+        }
+        String host = uri.getHost();
+        if (host == null || host.isBlank()) {
+            return false;
+        }
+        String normalizedHost = host.toLowerCase(Locale.ROOT);
+        if (normalizedHost.endsWith(".")) {
+            return false;
+        }
+        return ALLOWED_GOV_HOST_PATTERN.matcher(normalizedHost).matches();
     }
 
     private static String resolveClause(String claimedClause, VectorSearchService.ChunkSearchHit matchedChunk) {

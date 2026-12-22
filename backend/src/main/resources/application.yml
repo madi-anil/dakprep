@@ -8,7 +8,8 @@ spring:
   profiles:
     active: ${AI_PROVIDER:gemini}
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/postprep}
+    # DB_NAME defaults to postprep to match docker-compose.yml; DB_URL overrides directly when set.
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/${DB_NAME:postprep}}
     username: ${DB_USER:postprep}
     password: ${DB_PASS:}
     driver-class-name: org.postgresql.Driver
@@ -30,14 +31,15 @@ spring:
       embedding: none
 
 server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
   port: ${SERVER_PORT:8080}
 
 dakprep:
   ai:
     provider: ${AI_PROVIDER:gemini}
   embedding:
-    # Do NOT lock permanently in .env until Step 5 bilingual retrieval results are approved.
-    model: ${EMBEDDING_MODEL:TBD_AFTER_PHASE2_RETRIEVAL_TEST}
-    model-version: ${EMBEDDING_MODEL_VERSION:TBD}
+    # Locked after Phase 2 EN+HI retrieval test (12/12 Top-5 EN & HI, V2 vector(768)).
+    model: ${EMBEDDING_MODEL:gemini-embedding-001}
+    model-version: ${EMBEDDING_MODEL_VERSION:v1}
     dimensions: ${EMBEDDING_DIMENSIONS:768}
     batch-size: ${EMBEDDING_BATCH_SIZE:50}

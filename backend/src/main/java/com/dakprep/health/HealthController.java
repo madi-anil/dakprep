@@ -1,6 +1,8 @@
 package com.dakprep.health;
 
 import com.dakprep.ai.AiProviderProperties;
+import com.dakprep.embedding.EmbeddingProperties;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,10 +18,25 @@ public class HealthController {
 
     private final JdbcTemplate jdbcTemplate;
     private final AiProviderProperties aiProviderProperties;
+    private final EmbeddingProperties embeddingProperties;
+    private final String geminiChatModel;
+    private final String ollamaChatModel;
+    private final boolean geminiKeyConfigured;
 
-    public HealthController(JdbcTemplate jdbcTemplate, AiProviderProperties aiProviderProperties) {
+    public HealthController(
+            JdbcTemplate jdbcTemplate,
+            AiProviderProperties aiProviderProperties,
+            EmbeddingProperties embeddingProperties,
+            @Value("${spring.ai.google.genai.chat.options.model:${GEMINI_CHAT_MODEL:gemini-3.5-flash-lite}}") String geminiChatModel,
+            @Value("${spring.ai.ollama.chat.options.model:${OLLAMA_CHAT_MODEL:gemma3:4b}}") String ollamaChatModel,
+            @Value("${GEMINI_API_KEY:}") String geminiApiKey
+    ) {
         this.jdbcTemplate = jdbcTemplate;
         this.aiProviderProperties = aiProviderProperties;
+        this.embeddingProperties = embeddingProperties;
+        this.geminiChatModel = geminiChatModel;
+        this.ollamaChatModel = ollamaChatModel;
+        this.geminiKeyConfigured = geminiApiKey != null && !geminiApiKey.isBlank();
     }
 
     @GetMapping
@@ -49,14 +66,32 @@ public class HealthController {
             healthy = false;
         }
 
+        String provider = aiProviderProperties.provider();
+        String activeChatModel = resolveActiveChatModel(provider);
+
         HealthResponse response = new HealthResponse(
                 healthy ? "UP" : "DOWN",
                 dbHealth,
                 vectorHealth,
-                aiProviderProperties.provider()
+                provider,
+                activeChatModel,
+                embeddingProperties.model(),
+                embeddingProperties.modelVersion(),
+                embeddingProperties.dimensions(),
+                geminiKeyConfigured
         );
         return ResponseEntity
                 .status(healthy ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE)
                 .body(response);
+    }
+
+    private String resolveActiveChatModel(String provider) {
+        if ("gemini".equalsIgnoreCase(provider)) {
+            return geminiChatModel;
+        }
+        if ("ollama".equalsIgnoreCase(provider)) {
+            return ollamaChatModel;
+        }
+        return "unconfigured";
     }
 }
