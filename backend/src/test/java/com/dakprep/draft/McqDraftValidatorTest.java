@@ -1,10 +1,14 @@
 package com.dakprep.draft;
 
 import com.dakprep.embedding.VectorSearchService;
+import com.dakprep.question.LanguageCode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.genai.types.Schema;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
+import org.springframework.ai.google.genai.common.GoogleGenAiThinkingLevel;
+import org.springframework.ai.model.ModelOptionsUtils;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
 
 import java.util.List;
@@ -53,11 +57,12 @@ class McqDraftValidatorTest {
     @Test
     void rejectsMalformedJsonAndNotFoundResponses() {
         assertThatThrownBy(() -> validator.parseAndValidate("{not json", chunks, DOC, URL))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(MalformedMcqJsonException.class)
                 .hasMessageContaining("Malformed MCQ JSON");
 
         assertThatThrownBy(() -> validator.parseAndValidate("{\"status\":\"not_found\"}", chunks, DOC, URL))
                 .isInstanceOf(IllegalStateException.class)
+                .isNotInstanceOf(MalformedMcqJsonException.class)
                 .hasMessageContaining("not_found");
     }
 
@@ -95,13 +100,27 @@ class McqDraftValidatorTest {
     }
 
     @Test
-    void buildChatOptionsEnforcesAtLeast2048OutputTokensAndJsonMode() {
+    void buildChatOptionsEnforcesStructuredSchemaAndCompatibleThinkingLevel() throws Exception {
         ChatOptions geminiOpts = McqDraftService.buildChatOptions("gemini");
         assertThat(geminiOpts).isInstanceOf(GoogleGenAiChatOptions.class);
         GoogleGenAiChatOptions g = (GoogleGenAiChatOptions) geminiOpts;
         assertThat(g.getMaxOutputTokens()).isGreaterThanOrEqualTo(2048);
-        assertThat(g.getTemperature()).isEqualTo(0.2);
         assertThat(g.getResponseMimeType()).isEqualTo("application/json");
+        assertThat(g.getResponseSchema()).isNotBlank();
+        assertThat(g.getThinkingLevel()).isEqualTo(GoogleGenAiThinkingLevel.LOW);
+        assertThat(g.getTemperature()).isNull();
+        assertThat(g.getTopK()).isNull();
+
+        // Confirm Spring AI's exact ModelOptionsUtils deserialization path succeeds cleanly
+        Schema parsedSchema = ModelOptionsUtils.OBJECT_MAPPER.readValue(g.getResponseSchema(), Schema.class);
+        assertThat(parsedSchema.properties()).isPresent();
+        assertThat(parsedSchema.properties().get()).containsKeys("status", "stem", "options", "citationChunkId", "citationClause");
+        assertThat(parsedSchema.required()).isPresent();
+        assertThat(parsedSchema.required().get()).containsExactlyInAnyOrder("status", "stem", "options", "citationChunkId", "citationClause");
+
+        String sysPrompt = McqDraftPromptBuilder.buildSystemPrompt();
+        assertThat(sysPrompt).contains("header `clause=` heading");
+        assertThat(sysPrompt).contains("trailing overlap");
 
         ChatOptions ollamaOpts = McqDraftService.buildChatOptions("ollama");
         assertThat(ollamaOpts).isInstanceOf(OllamaChatOptions.class);
@@ -266,5 +285,69 @@ class McqDraftValidatorTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining(".gov.in or .nic.in");
         }
+    }
+
+    @Test
+    void rejectsStrayCjkHangulAndCyrillicCharactersInEnAndHiDrafts() {
+        String hangulLeakInHindiStem = """
+                {
+                  "status": "ok",
+                  "stem": "POSB CBS मैनु얼 के अनुसार, साइलेंट खाते को कैसे पुनर्जीवित किया जाता है?",
+                  "options": [
+                    {"label": "A", "text": "केवल HO में", "isCorrect": true, "explanation": "नियम 63(1) के अनुसार सही।"},
+                    {"label": "B", "text": "केवल BO में", "isCorrect": false, "explanation": "यह गलत है।"},
+                    {"label": "C", "text": "केवल ATM से", "isCorrect": false, "explanation": "यह गलत है।"},
+                    {"label": "D", "text": "कहीं से नहीं", "isCorrect": false, "explanation": "यह गलत है।"}
+                  ],
+                  "citationChunkId": 10,
+                  "citationClause": "Rule 12"
+                }
+                """;
+        assertThatThrownBy(() -> validator.parseAndValidate(hangulLeakInHindiStem, chunks, DOC, URL, LanguageCode.HI))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("HANGUL")
+                .hasMessageContaining("U+C5BC")
+                .hasMessageContaining("stem");
+
+        String fixedHindi = hangulLeakInHindiStem.replace("मैनु얼", "मैनुअल");
+        GeneratedMcqPayload acceptedHi = validator.parseAndValidate(fixedHindi, chunks, DOC, URL, LanguageCode.HI);
+        assertThat(acceptedHi.stem()).contains("मैनुअल");
+
+        String cjkLeakInEnOption = """
+                {
+                  "status": "ok",
+                  "stem": "When does a nomination take effect?",
+                  "options": [
+                    {"label": "A", "text": "Date of entry 邮", "isCorrect": true, "explanation": "Matches CBS manual."},
+                    {"label": "B", "text": "End of FY", "isCorrect": false, "explanation": "Not stated."},
+                    {"label": "C", "text": "Next month", "isCorrect": false, "explanation": "Not stated."},
+                    {"label": "D", "text": "After maturity", "isCorrect": false, "explanation": "Contradicts rule."}
+                  ],
+                  "citationChunkId": 10,
+                  "citationClause": "Rule 12"
+                }
+                """;
+        assertThatThrownBy(() -> validator.parseAndValidate(cjkLeakInEnOption, chunks, DOC, URL, LanguageCode.EN))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("HAN")
+                .hasMessageContaining("option A text");
+
+        String cyrillicLeakInEnExplanation = cjkLeakInEnOption
+                .replace("Date of entry 邮", "Date of entry")
+                .replace("Not stated.", "Not st\u0430ted.");
+        assertThatThrownBy(() -> validator.parseAndValidate(cyrillicLeakInEnExplanation, chunks, DOC, URL, LanguageCode.EN))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("CYRILLIC")
+                .hasMessageContaining("U+0430")
+                .hasMessageContaining("option B explanation");
+
+        String kanaLeakInHiOption = fixedHindi.replace("केवल BO में", "केवल BO あ में");
+        assertThatThrownBy(() -> validator.parseAndValidate(kanaLeakInHiOption, chunks, DOC, URL, LanguageCode.HI))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("HIRAGANA")
+                .hasMessageContaining("option B text");
+
+        String cleanEn = cjkLeakInEnOption.replace("Date of entry 邮", "Date of entry");
+        assertThat(validator.parseAndValidate(cleanEn, chunks, DOC, URL, LanguageCode.EN).options()).hasSize(4);
     }
 }

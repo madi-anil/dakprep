@@ -1,6 +1,7 @@
 package com.dakprep.eval;
 
 import com.dakprep.draft.GeneratedMcqPayload;
+import com.dakprep.draft.MalformedMcqJsonException;
 import com.dakprep.draft.McqDraftPromptBuilder;
 import com.dakprep.draft.McqDraftValidator;
 import com.dakprep.embedding.GeminiChunkEmbeddingClient;
@@ -23,6 +24,7 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.google.genai.GoogleGenAiChatModel;
 import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
+import org.springframework.ai.google.genai.common.GoogleGenAiThinkingLevel;
 import org.springframework.ai.ollama.OllamaChatModel;
 import org.springframework.ai.ollama.api.OllamaApi;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
@@ -167,15 +169,16 @@ class DualModelEvalTest {
         McqDraftValidator validator = new McqDraftValidator(mapper);
         Map<String, Object> providersReport = new LinkedHashMap<>();
 
-        // --- Provider 1: Gemini ---
+        // --- Provider 1: Gemini (native structured JSON schema + LOW thinkingLevel; no unsupported temperature/topK assumptions) ---
         try (Client genAiClient = Client.builder().apiKey(geminiApiKey).build()) {
             ChatModel geminiChat = GoogleGenAiChatModel.builder()
                     .genAiClient(genAiClient)
                     .defaultOptions(GoogleGenAiChatOptions.builder()
                             .model(geminiModel)
-                            .temperature(TEMPERATURE)
                             .maxOutputTokens(MAX_OUTPUT_TOKENS)
                             .responseMimeType(McqDraftPromptBuilder.JSON_MIME_TYPE)
+                            .responseSchema(McqDraftPromptBuilder.GEMINI_MCQ_RESPONSE_SCHEMA)
+                            .thinkingLevel(GoogleGenAiThinkingLevel.LOW)
                             .build())
                     .build();
             providersReport.put("gemini", evaluateProvider(
@@ -218,9 +221,11 @@ class DualModelEvalTest {
         report.put("embeddingModel", embeddingModel);
         report.put("embeddingDimensions", embeddingDims);
         report.put("sharedSettings", Map.of(
-                "temperature", TEMPERATURE,
                 "maxOutputTokens", MAX_OUTPUT_TOKENS,
                 "jsonMode", true,
+                "responseSchema", true,
+                "thinkingLevel", "LOW",
+                "jsonRetries", 1,
                 "topK", TOP_K
         ));
         report.put("sourceDocument", docTitle);
@@ -266,29 +271,51 @@ class DualModelEvalTest {
             Integer completionTokens = null;
             String finishReason = null;
             Integer rawOutputLength = null;
+            int jsonRetryCount = 0;
 
             try {
-                Prompt prompt = new Prompt(List.of(
-                        new SystemMessage(pp.systemPrompt()),
-                        new UserMessage(pp.userPrompt())
-                ));
-                ChatResponse response = callWithBackoff(chatModel, prompt);
-                rawOutput = response.getResult().getOutput().getText();
-                rawOutputLength = rawOutput == null ? 0 : rawOutput.length();
-                if (response.getResult().getMetadata() != null) {
-                    finishReason = response.getResult().getMetadata().getFinishReason();
-                }
-                Usage usage = response.getMetadata() == null ? null : response.getMetadata().getUsage();
-                if (usage != null) {
-                    promptTokens = usage.getPromptTokens();
-                    completionTokens = usage.getCompletionTokens();
-                    if (promptTokens != null || completionTokens != null) {
+                for (int attempt = 0; attempt <= 1; attempt++) {
+                    Prompt prompt = attempt == 0
+                            ? new Prompt(List.of(
+                                    new SystemMessage(pp.systemPrompt()),
+                                    new UserMessage(pp.userPrompt())))
+                            : new Prompt(List.of(
+                                    new SystemMessage(pp.systemPrompt()),
+                                    new UserMessage(pp.userPrompt()),
+                                    new UserMessage(McqDraftPromptBuilder.buildJsonRetryCorrectionPrompt())));
+                    ChatResponse response = callWithBackoff(chatModel, prompt);
+                    rawOutput = response.getResult().getOutput().getText();
+                    rawOutputLength = rawOutput == null ? 0 : rawOutput.length();
+                    if (response.getResult().getMetadata() != null) {
+                        finishReason = response.getResult().getMetadata().getFinishReason();
+                    }
+                    Usage usage = response.getMetadata() == null ? null : response.getMetadata().getUsage();
+                    if (usage != null) {
+                        int pTok = usage.getPromptTokens() == null ? 0 : usage.getPromptTokens();
+                        int cTok = usage.getCompletionTokens() == null ? 0 : usage.getCompletionTokens();
+                        promptTokens = (promptTokens == null ? 0 : promptTokens) + pTok;
+                        completionTokens = (completionTokens == null ? 0 : completionTokens) + cTok;
                         usageReported = true;
-                        totalPromptTokens += promptTokens == null ? 0 : promptTokens;
-                        totalCompletionTokens += completionTokens == null ? 0 : completionTokens;
+                        totalPromptTokens += pTok;
+                        totalCompletionTokens += cTok;
+                    }
+                    try {
+                        parsed = validator.parseAndValidate(rawOutput, pp.chunks(), docTitle, officialUrl);
+                        break;
+                    } catch (MalformedMcqJsonException jsonEx) {
+                        if (attempt == 0) {
+                            jsonRetryCount = 1;
+                            System.out.printf(Locale.ROOT,
+                                    "[%s/%s] JSON deserialization failed on attempt 1 (finish=%s, rawLen=%d, reason=%s); retrying once.%n",
+                                    providerName, item.id(), finishReason, rawOutputLength, jsonEx.getMessage());
+                        } else {
+                            System.out.printf(Locale.ROOT,
+                                    "[%s/%s] JSON deserialization failed after 1 retry (finish=%s, rawLen=%d, reason=%s).%n",
+                                    providerName, item.id(), finishReason, rawOutputLength, jsonEx.getMessage());
+                            throw jsonEx;
+                        }
                     }
                 }
-                parsed = validator.parseAndValidate(rawOutput, pp.chunks(), docTitle, officialUrl);
                 pageMatch = item.expectedPages().contains(parsed.citationPage());
                 factKeywordMatch = containsFactKeyword(parsed, item.requiredFactKeywords());
                 if (pageMatch && factKeywordMatch) {
@@ -316,6 +343,7 @@ class DualModelEvalTest {
             row.put("exactClauseAccuracyPass", parsed != null && pageMatch && factKeywordMatch);
             row.put("validationError", validationError);
             row.put("finishReason", finishReason);
+            row.put("jsonRetryCount", jsonRetryCount);
             row.put("rawOutputLength", validationError == null ? null : rawOutputLength);
             row.put("latencyMs", elapsedMs);
             row.put("promptTokens", promptTokens);

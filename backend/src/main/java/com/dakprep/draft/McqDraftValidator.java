@@ -1,6 +1,7 @@
 package com.dakprep.draft;
 
 import com.dakprep.embedding.VectorSearchService;
+import com.dakprep.question.LanguageCode;
 import com.dakprep.question.OptionLabel;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,6 +30,14 @@ public class McqDraftValidator {
             "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)*(gov|nic)\\.in$"
     );
 
+    private static final Set<Character.UnicodeScript> DISALLOWED_SCRIPTS = EnumSet.of(
+            Character.UnicodeScript.HAN,
+            Character.UnicodeScript.HIRAGANA,
+            Character.UnicodeScript.KATAKANA,
+            Character.UnicodeScript.HANGUL,
+            Character.UnicodeScript.CYRILLIC
+    );
+
     private final ObjectMapper objectMapper;
 
     public McqDraftValidator(ObjectMapper objectMapper) {
@@ -41,6 +50,16 @@ public class McqDraftValidator {
             String expectedDocumentTitle,
             String expectedOfficialUrl
     ) {
+        return parseAndValidate(rawModelOutput, retrievedChunks, expectedDocumentTitle, expectedOfficialUrl, null);
+    }
+
+    public GeneratedMcqPayload parseAndValidate(
+            String rawModelOutput,
+            List<VectorSearchService.ChunkSearchHit> retrievedChunks,
+            String expectedDocumentTitle,
+            String expectedOfficialUrl,
+            LanguageCode expectedLanguage
+    ) {
         String json = McqDraftPromptBuilder.stripCodeFences(rawModelOutput);
         if (json.isBlank()) {
             throw new IllegalStateException("Model returned empty output");
@@ -50,7 +69,7 @@ public class McqDraftValidator {
         try {
             payload = objectMapper.readValue(json, GeneratedMcqPayload.class);
         } catch (JsonProcessingException ex) {
-            throw new IllegalStateException("Malformed MCQ JSON output from model: " + ex.getOriginalMessage(), ex);
+            throw new MalformedMcqJsonException("Malformed MCQ JSON output from model: " + ex.getOriginalMessage(), ex);
         }
 
         if (payload.status() != null && "not_found".equalsIgnoreCase(payload.status().trim())) {
@@ -87,6 +106,15 @@ public class McqDraftValidator {
         }
         if (correctCount != 1) {
             throw new IllegalStateException("Draft MCQ rejected: must have exactly 1 correct option, found " + correctCount);
+        }
+
+        if (expectedLanguage == null || expectedLanguage == LanguageCode.EN || expectedLanguage == LanguageCode.HI) {
+            validateAllowedScripts(payload.stem(), "stem", expectedLanguage);
+            for (GeneratedMcqPayload.GeneratedOption opt : payload.options()) {
+                validateAllowedScripts(opt.text(), "option " + opt.label() + " text", expectedLanguage);
+                validateAllowedScripts(opt.explanation(), "option " + opt.label() + " explanation", expectedLanguage);
+            }
+            validateAllowedScripts(payload.citationClause(), "citationClause", expectedLanguage);
         }
 
         if (payload.citationChunkId() == null) {
@@ -193,6 +221,47 @@ public class McqDraftValidator {
             return "";
         }
         return value.trim().replaceAll("\\s+", " ");
+    }
+
+    public static boolean containsDisallowedScript(String value) {
+        return findFirstDisallowedScript(value) != null;
+    }
+
+    private static void validateAllowedScripts(String value, String fieldName, LanguageCode language) {
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        DisallowedChar leak = findFirstDisallowedScript(value);
+        if (leak != null) {
+            String langLabel = language == null ? "en/hi" : language.name();
+            throw new IllegalStateException(String.format(
+                    Locale.ROOT,
+                    "Draft MCQ rejected: disallowed %s character '%s' (U+%04X) in %s for language %s",
+                    leak.script().name(),
+                    new String(Character.toChars(leak.codePoint())),
+                    leak.codePoint(),
+                    fieldName,
+                    langLabel
+            ));
+        }
+    }
+
+    private static DisallowedChar findFirstDisallowedScript(String value) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < value.length(); ) {
+            int cp = value.codePointAt(i);
+            Character.UnicodeScript script = Character.UnicodeScript.of(cp);
+            if (DISALLOWED_SCRIPTS.contains(script)) {
+                return new DisallowedChar(cp, script);
+            }
+            i += Character.charCount(cp);
+        }
+        return null;
+    }
+
+    private record DisallowedChar(int codePoint, Character.UnicodeScript script) {
     }
 
     private static boolean isBlank(String value) {

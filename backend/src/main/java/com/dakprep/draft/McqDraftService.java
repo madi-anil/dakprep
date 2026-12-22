@@ -8,7 +8,9 @@ import com.dakprep.embedding.VectorSearchService;
 import com.dakprep.fact.VerifiedFact;
 import com.dakprep.fact.VerifiedFactRepository;
 import com.dakprep.ingest.PdfIngestionService;
+import com.dakprep.question.LanguageCode;
 import com.dakprep.question.OptionApprovalStatus;
+import com.dakprep.question.OptionLabel;
 import com.dakprep.question.Question;
 import com.dakprep.question.QuestionOption;
 import com.dakprep.question.QuestionRepository;
@@ -31,9 +33,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionOperations;
 
-import java.util.Comparator;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Random;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Service
@@ -54,6 +59,7 @@ public class McqDraftService {
     private final TransactionOperations transactionOperations;
     private final String geminiApiKey;
     private final AtomicReference<ChunkEmbeddingClient> cachedGeminiClient = new AtomicReference<>();
+    private Random shuffleRandom = new SecureRandom();
 
     @Autowired
     public McqDraftService(
@@ -139,12 +145,13 @@ public class McqDraftService {
                 options,
                 chunks,
                 context.source().getDocumentTitle(),
-                context.source().getOfficialUrl()
+                context.source().getOfficialUrl(),
+                request.language()
         );
 
-        List<GeneratedMcqPayload.GeneratedOption> sortedOptions = payload.options().stream()
-                .sorted(Comparator.comparing(GeneratedMcqPayload.GeneratedOption::label))
-                .toList();
+        // Shuffle options server-side so AI drafts do not cluster on a single letter (e.g. B),
+        // preserving each option's text, isCorrect flag, and explanation together under its new label.
+        List<GeneratedMcqPayload.GeneratedOption> shuffledOptions = shuffleOptions(payload.options(), shuffleRandom);
 
         // Short write transaction for persisting the validated DRAFT question and its 4 options
         Question saved = executeInTransaction(() -> {
@@ -161,7 +168,7 @@ public class McqDraftService {
                     payload.citationPage(),
                     payload.citationUrl().trim()
             );
-            for (GeneratedMcqPayload.GeneratedOption opt : sortedOptions) {
+            for (GeneratedMcqPayload.GeneratedOption opt : shuffledOptions) {
                 question.addOption(new QuestionOption(
                         opt.label(),
                         opt.text().trim(),
@@ -174,7 +181,7 @@ public class McqDraftService {
         });
 
         List<Long> chunkIds = chunks.stream().map(VectorSearchService.ChunkSearchHit::chunkId).toList();
-        List<DraftMcqResponse.DraftOptionDto> optionDtos = sortedOptions.stream()
+        List<DraftMcqResponse.DraftOptionDto> optionDtos = shuffledOptions.stream()
                 .map(o -> new DraftMcqResponse.DraftOptionDto(o.label(), o.text().trim(), o.isCorrect(), o.explanation().trim()))
                 .toList();
 
@@ -247,6 +254,26 @@ public class McqDraftService {
     private record DraftContext(SourceDocument source, VerifiedFact linkedRule) {
     }
 
+    static List<GeneratedMcqPayload.GeneratedOption> shuffleOptions(
+            List<GeneratedMcqPayload.GeneratedOption> options,
+            Random random
+    ) {
+        List<GeneratedMcqPayload.GeneratedOption> mutable = new ArrayList<>(options);
+        Collections.shuffle(mutable, random);
+        OptionLabel[] labels = OptionLabel.values();
+        List<GeneratedMcqPayload.GeneratedOption> relabeled = new ArrayList<>(mutable.size());
+        for (int i = 0; i < mutable.size(); i++) {
+            GeneratedMcqPayload.GeneratedOption opt = mutable.get(i);
+            relabeled.add(new GeneratedMcqPayload.GeneratedOption(
+                    labels[i],
+                    opt.text(),
+                    opt.isCorrect(),
+                    opt.explanation()
+            ));
+        }
+        return relabeled;
+    }
+
     private GeneratedMcqPayload callAndValidateWithJsonRetry(
             ChatModel chatModel,
             String systemPrompt,
@@ -254,7 +281,8 @@ public class McqDraftService {
             ChatOptions options,
             List<VectorSearchService.ChunkSearchHit> chunks,
             String documentTitle,
-            String officialUrl
+            String officialUrl,
+            LanguageCode language
     ) {
         for (int attempt = 0; attempt <= MAX_JSON_RETRIES; attempt++) {
             List<org.springframework.ai.chat.messages.Message> messages = attempt == 0
@@ -271,7 +299,7 @@ public class McqDraftService {
                     : String.valueOf(response.getResult().getMetadata().getFinishReason());
             int rawLength = rawOutput == null ? 0 : rawOutput.length();
             try {
-                return draftValidator.parseAndValidate(rawOutput, chunks, documentTitle, officialUrl);
+                return draftValidator.parseAndValidate(rawOutput, chunks, documentTitle, officialUrl, language);
             } catch (MalformedMcqJsonException ex) {
                 if (attempt < MAX_JSON_RETRIES) {
                     log.warn("MCQ JSON deserialization failed on attempt {} (finishReason={}, rawLength={}, reason={}); retrying once.",
