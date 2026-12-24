@@ -312,6 +312,12 @@ public class CheckerCsvService {
                 );
             }
 
+            if (question.getStatus() == QuestionStatus.VERIFIED) {
+                processed++;
+                verifiedCount++;
+                continue;
+            }
+
             boolean hasAnyCheckerVerdict = c1Verdict != null || c2Verdict != null;
             if (hasExplicitOptionApprovals) {
                 Map<OptionLabel, OptionApprovalStatus> explicitStatuses = parseExplicitOptionApprovals(cols, idx, r + 1);
@@ -358,18 +364,30 @@ public class CheckerCsvService {
                 }
             }
 
+            boolean recordedAnyReview = false;
+            boolean skippedDuplicateReview = false;
             if (!citationLintBlocked) {
                 if (c1Verdict != null) {
                     if (c1Name.isEmpty()) {
                         throw new IllegalArgumentException("Row " + (r + 1) + ": checker_1_name is required when verdict is set");
                     }
-                    question = verificationService.recordReview(questionId, c1Name, c1Verdict, c1Clause, notes);
+                    if (verificationService.hasReview(questionId, c1Name)) {
+                        skippedDuplicateReview = true;
+                    } else {
+                        question = verificationService.recordReview(questionId, c1Name, c1Verdict, c1Clause, notes);
+                        recordedAnyReview = true;
+                    }
                 }
                 if (c2Verdict != null) {
                     if (c2Name.isEmpty()) {
                         throw new IllegalArgumentException("Row " + (r + 1) + ": checker_2_name is required when verdict is set");
                     }
-                    question = verificationService.recordReview(questionId, c2Name, c2Verdict, c2Clause, notes);
+                    if (verificationService.hasReview(questionId, c2Name)) {
+                        skippedDuplicateReview = true;
+                    } else {
+                        question = verificationService.recordReview(questionId, c2Name, c2Verdict, c2Clause, notes);
+                        recordedAnyReview = true;
+                    }
                 }
             }
 
@@ -386,7 +404,7 @@ public class CheckerCsvService {
                     && !c1Clause.isEmpty()
                     && !c2Clause.isEmpty()
                     && rejectedOptions.isEmpty();
-            if (bothApproved && question.getStatus() != QuestionStatus.VERIFIED) {
+            if (bothApproved && !(skippedDuplicateReview && !recordedAnyReview) && question.getStatus() != QuestionStatus.VERIFIED) {
                 List<OptionLabel> unapproved = question.getOptions().stream()
                         .filter(opt -> opt.getApprovalStatus() != OptionApprovalStatus.APPROVED)
                         .map(QuestionOption::getOptionLabel)

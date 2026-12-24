@@ -459,6 +459,57 @@ class CheckerCsvServiceTest {
         assertThat(q.getStatus()).isEqualTo(QuestionStatus.VERIFIED);
     }
 
+    @Test
+    void importIsIdempotentWhenReimportingAlreadyVerifiedRowAndExistingCheckerReview() {
+        Question verifiedQuestion = buildHindiDraftQuestion(101L, OptionApprovalStatus.APPROVED);
+        verifiedQuestion.updateStatus(QuestionStatus.VERIFIED);
+        when(questionRepository.findById(101L)).thenReturn(Optional.of(verifiedQuestion));
+
+        String header = String.join(",", CheckerCsvService.EXTENDED_TEMPLATE_HEADERS);
+        String validRule = "POSB CBS Manual, 2026 Part-I | Rule 12 | p.43 | https://www.indiapost.gov.in/documents/guidelines";
+        String verifiedRow = buildExtendedApprovedRow(101L, "Rule 12", "Rule 12", validRule, validRule, validRule, validRule);
+
+        CsvImportResult reimportVerified = csvService.importCsv(header + "\n" + verifiedRow);
+
+        assertThat(reimportVerified.totalRows()).isEqualTo(1);
+        assertThat(reimportVerified.verifiedCount()).isEqualTo(1);
+        assertThat(reimportVerified.rejectedCount()).isZero();
+        assertThat(reimportVerified.draftCount()).isZero();
+        assertThat(reimportVerified.errors()).isEmpty();
+        assertThat(verifiedQuestion.getStatus()).isEqualTo(QuestionStatus.VERIFIED);
+        verifyNoInteractions(questionReviewRepository);
+
+        String duplicateSameRow = verifiedRow.replace("checker_two", "CHECKER_ONE");
+        assertThatThrownBy(() -> csvService.importCsv(header + "\n" + duplicateSameRow))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("distinct");
+
+        Question draftQuestion = buildHindiDraftQuestion(102L, OptionApprovalStatus.PENDING);
+        List<QuestionReview> reviews = new ArrayList<>();
+        reviews.add(new QuestionReview(draftQuestion, "checker_one", com.dakprep.question.ReviewDecision.APPROVED, "Rule 12", ""));
+        when(questionRepository.findById(102L)).thenReturn(Optional.of(draftQuestion));
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(questionReviewRepository.existsByQuestionIdAndCheckerIdIgnoreCase(any(), anyString()))
+                .thenAnswer(inv -> reviews.stream().anyMatch(r -> r.getCheckerId().equalsIgnoreCase(inv.getArgument(1))));
+        when(questionReviewRepository.save(any(QuestionReview.class))).thenAnswer(inv -> {
+            QuestionReview r = inv.getArgument(0);
+            reviews.add(r);
+            return r;
+        });
+        when(questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(102L)).thenReturn(reviews);
+
+        String cumulativeRow = buildExtendedApprovedRow(102L, "Rule 12", "Rule 12", validRule, validRule, validRule, validRule);
+        CsvImportResult cumulativeResult = csvService.importCsv(header + "\n" + cumulativeRow);
+
+        assertThat(cumulativeResult.totalRows()).isEqualTo(1);
+        assertThat(cumulativeResult.verifiedCount()).isEqualTo(1);
+        assertThat(cumulativeResult.rejectedCount()).isZero();
+        assertThat(cumulativeResult.draftCount()).isZero();
+        assertThat(cumulativeResult.errors()).isEmpty();
+        assertThat(draftQuestion.getStatus()).isEqualTo(QuestionStatus.VERIFIED);
+        verify(questionReviewRepository, times(1)).save(any(QuestionReview.class));
+    }
+
     private static String buildExtendedApprovedRow(
             long questionId,
             String c1Clause,

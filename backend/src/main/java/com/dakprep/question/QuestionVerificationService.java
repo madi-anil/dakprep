@@ -46,6 +46,13 @@ public class QuestionVerificationService {
         this.policyValidator = policyValidator;
     }
 
+    public boolean hasReview(Long questionId, String checkerId) {
+        if (questionId == null || checkerId == null || checkerId.isBlank()) {
+            return false;
+        }
+        return questionReviewRepository.existsByQuestionIdAndCheckerIdIgnoreCase(questionId, checkerId.trim());
+    }
+
     /**
      * Records one checker's independent review and recomputes the question's status.
      * Invariants:
