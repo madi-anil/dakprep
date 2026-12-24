@@ -28,6 +28,6 @@
     "vitest": "^3.0.9"
   },
   "overrides": {
-    "rollup": "npm:@rollup/wasm-node@4.71.1"
+    "rollup": "$rollup"
   }
 }

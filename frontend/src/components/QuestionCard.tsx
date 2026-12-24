@@ -6,92 +6,82 @@ import {
   type StudentQuestionDto,
 } from '../types/api';
 import { ReportForm } from './ReportForm';
+import './QuestionCard.css';
 
 interface QuestionCardProps {
   question: StudentQuestionDto;
-  index: number;
-  total: number;
+  bookmarked: boolean;
+  isLast: boolean;
+  onAnswer?: (selected: OptionLabel) => void;
+  onToggleBookmark: () => void;
+  onNext: () => void;
 }
 
-export function QuestionCard({ question, index, total }: QuestionCardProps) {
-  const [selectedOption, setSelectedOption] = useState<OptionLabel | null>(null);
-  const [showReportForm, setShowReportForm] = useState(false);
+export function QuestionCard({
+  question,
+  bookmarked,
+  isLast,
+  onAnswer,
+  onToggleBookmark,
+  onNext,
+}: QuestionCardProps) {
+  const [selected, setSelected] = useState<OptionLabel | null>(null);
+  const [showReport, setShowReport] = useState(false);
 
-  const isAnswered = selectedOption !== null;
+  const answered = selected !== null;
   const isHindi = question.language.toLowerCase() === 'hi';
-  const isCorrectSelection = selectedOption === question.correctOption;
+  const isCorrect = selected === question.correctOption;
+
+  function choose(label: OptionLabel) {
+    if (answered) {
+      return; // the first answer is final, so progress numbers stay honest
+    }
+    setSelected(label);
+    onAnswer?.(label);
+  }
 
   return (
-    <article
-      className={`card question-card${isHindi ? ' lang-hi' : ''}`}
-      lang={isHindi ? 'hi' : 'en'}
-    >
-      <div className="question-meta">
-        <span className="question-counter">
-          Question {index + 1} of {total}
+    <article className={`card question-card${isHindi ? ' lang-hi' : ''}`} lang={isHindi ? 'hi' : 'en'}>
+      <div className="question-badges">
+        {question.tracks.map((track) => (
+          <span key={track} className="badge badge-neutral">
+            {EXAM_TRACK_LABELS[track] ?? track}
+          </span>
+        ))}
+        {question.circle && <span className="badge badge-neutral">Circle: {question.circle}</span>}
+        <span className="badge badge-indigo" title="How hard the rule is to apply (1–3)">
+          Difficulty L{question.difficultyLevel}
         </span>
-
-        <div className="question-badges">
-          {question.tracks.map((track) => (
-            <span key={track} className="badge badge-neutral">
-              {EXAM_TRACK_LABELS[track] ?? track}
-            </span>
-          ))}
-          {question.circle && (
-            <span className="badge badge-neutral">Circle: {question.circle}</span>
-          )}
-          <span className="badge badge-neutral">
-            {isHindi ? 'हिन्दी (HI)' : 'English (EN)'}
-          </span>
-          <span
-            className="badge badge-indigo"
-            title="Rule/question complexity (1–3)"
-          >
-            Difficulty L{question.difficultyLevel}
-          </span>
-          <span
-            className="badge badge-neutral"
-            title="Explanation wording style"
-          >
-            Reading: {READING_LEVEL_LABELS[question.readingLevel]}
-          </span>
-        </div>
+        <span className="badge badge-neutral" title="Wording style of the explanations">
+          Reading: {READING_LEVEL_LABELS[question.readingLevel]}
+        </span>
       </div>
 
       <h2 className="question-stem">{question.stem}</h2>
 
       <div className="options-list" role="group" aria-label="Answer options">
         {question.options.map((option) => {
-          const isSelected = selectedOption === option.label;
-          const isCorrect = option.label === question.correctOption;
-
-          let optionClass = 'option-btn';
-          if (isAnswered) {
-            if (isCorrect) {
-              optionClass += ' option-correct';
-            } else if (isSelected && !isCorrect) {
-              optionClass += ' option-incorrect';
-            } else {
-              optionClass += ' option-muted';
-            }
+          const isSelected = selected === option.label;
+          const isRight = option.label === question.correctOption;
+          let cls = 'option-btn';
+          if (answered) {
+            cls += isRight ? ' option-correct' : isSelected ? ' option-incorrect' : ' option-muted';
           }
-
           return (
             <button
               key={option.label}
               type="button"
-              className={optionClass}
-              onClick={() => setSelectedOption(option.label)}
+              className={cls}
+              onClick={() => choose(option.label)}
               aria-pressed={isSelected}
+              aria-disabled={answered}
             >
               <span className="option-label" aria-hidden="true">
                 {option.label}
               </span>
               <span className="option-text">{option.text}</span>
-              {isAnswered && isCorrect && (
-                <span className="option-tag option-tag-correct">Correct</span>
-              )}
-              {isAnswered && isSelected && !isCorrect && (
+              {answered && isRight && <span className="option-tag option-tag-correct">Correct</span>}
+              {answered && isSelected && !isRight && (
                 <span className="option-tag option-tag-incorrect">Incorrect</span>
               )}
             </button>
@@ -99,33 +89,30 @@ export function QuestionCard({ question, index, total }: QuestionCardProps) {
         })}
       </div>
 
-      {!isAnswered && (
+      {!answered && (
         <p className="select-hint">
-          Select an option (A–D) to reveal the correct answer, explanations for all four options, and the official citation.
+          Choose an option to see the answer, why each option is right or wrong, and the official source.
         </p>
       )}
 
-      {isAnswered && (
+      {answered && (
         <div className="feedback-section" role="status" aria-live="polite">
-          <div className={`alert ${isCorrectSelection ? 'alert-success' : 'alert-danger'}`}>
-            {isCorrectSelection
+          <div className={`alert ${isCorrect ? 'alert-success' : 'alert-danger'}`}>
+            {isCorrect
               ? `Correct — Option ${question.correctOption} is the verified answer.`
-              : `Not quite — you selected Option ${selectedOption}. The verified answer is Option ${question.correctOption}.`}
+              : `Not quite — you chose Option ${selected}. The verified answer is Option ${question.correctOption}.`}
           </div>
 
           <section className="explanations-box" aria-label="Option explanations">
-            <h3>Explanations for all 4 options</h3>
+            <h3>Why each option is right or wrong</h3>
             <ul className="explanations-list">
               {question.options.map((option) => {
-                const isCorrect = option.label === question.correctOption;
+                const isRight = option.label === question.correctOption;
                 return (
-                  <li
-                    key={option.label}
-                    className={`explanation-item${isCorrect ? ' is-correct' : ''}`}
-                  >
+                  <li key={option.label} className={`explanation-item${isRight ? ' is-correct' : ''}`}>
                     <div className="explanation-head">
                       <span className="option-pill">{option.label}</span>
-                      <strong>{isCorrect ? 'Correct option' : 'Why incorrect'}</strong>
+                      <strong>{isRight ? 'Correct option' : 'Why incorrect'}</strong>
                     </div>
                     <p>{option.explanation}</p>
                   </li>
@@ -156,32 +143,32 @@ export function QuestionCard({ question, index, total }: QuestionCardProps) {
       )}
 
       <div className="question-footer">
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={() => setShowReportForm((prev) => !prev)}
-          aria-expanded={showReportForm}
-        >
-          Report this answer
-        </button>
-
-        {isAnswered && (
+        <div className="question-footer-left">
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => setSelectedOption(null)}
+            className="btn btn-ghost btn-sm"
+            onClick={onToggleBookmark}
+            aria-pressed={bookmarked}
           >
-            Try again
+            {bookmarked ? 'Saved ✓' : 'Save for later'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setShowReport((prev) => !prev)}
+            aria-expanded={showReport}
+          >
+            Report this answer
+          </button>
+        </div>
+        {answered && (
+          <button type="button" className="btn btn-primary" onClick={onNext}>
+            {isLast ? 'See results' : 'Next question'}
           </button>
         )}
       </div>
 
-      {showReportForm && (
-        <ReportForm
-          questionId={question.id}
-          onClose={() => setShowReportForm(false)}
-        />
-      )}
+      {showReport && <ReportForm questionId={question.id} onClose={() => setShowReport(false)} />}
     </article>
   );
 }

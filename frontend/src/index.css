@@ -237,3 +237,74 @@ a:focus-visible {
   border-color: var(--indigo-border);
   color: var(--indigo);
 }
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.field label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.field-hint {
+  font-size: 0.74rem;
+  color: var(--text-soft);
+}
+
+.field select,
+.field input,
+.field textarea {
+  width: 100%;
+  padding: 0.52rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.field select:disabled,
+.field input:disabled,
+.field textarea:disabled {
+  background: var(--surface-subtle);
+  color: var(--text-soft);
+}
+
+
+/* ---- Shared form + accessibility styles (used by Profile, Practice and the Dev workbench) ---- */
+.field .field-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.btn-danger {
+  background: var(--danger);
+  border: 1px solid var(--danger);
+  color: #fff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #8f1b12;
+}
+
+:focus-visible {
+  outline: 3px solid var(--indigo);
+  outline-offset: 2px;
+}
+
+main:focus {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
