@@ -1,11 +1,13 @@
 package com.dakprep.review;
 
+import com.dakprep.pyq.PyqValidationResult;
 import com.dakprep.question.ExamTrack;
 import com.dakprep.question.OptionApprovalStatus;
 import com.dakprep.question.OptionLabel;
 import com.dakprep.question.Question;
 import com.dakprep.question.QuestionOption;
 import com.dakprep.question.QuestionRepository;
+import com.dakprep.question.QuestionReview;
 import com.dakprep.question.QuestionStatus;
 import com.dakprep.question.QuestionVerificationService;
 import com.dakprep.question.ReviewDecision;
@@ -25,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -177,6 +180,9 @@ public class CheckerCsvService {
     }
 
     private record DocPageKey(String titleLower, int pageNumber) {
+    }
+
+    private record PendingReview(String checkerName, ReviewDecision verdict, String quotedClause) {
     }
 
     public String exportCsv(
@@ -366,7 +372,9 @@ public class CheckerCsvService {
 
             boolean recordedAnyReview = false;
             boolean skippedDuplicateReview = false;
+            boolean policyBlocked = false;
             if (!citationLintBlocked) {
+                List<PendingReview> toRecord = new ArrayList<>();
                 if (c1Verdict != null) {
                     if (c1Name.isEmpty()) {
                         throw new IllegalArgumentException("Row " + (r + 1) + ": checker_1_name is required when verdict is set");
@@ -374,8 +382,7 @@ public class CheckerCsvService {
                     if (verificationService.hasReview(questionId, c1Name)) {
                         skippedDuplicateReview = true;
                     } else {
-                        question = verificationService.recordReview(questionId, c1Name, c1Verdict, c1Clause, notes);
-                        recordedAnyReview = true;
+                        toRecord.add(new PendingReview(c1Name, c1Verdict, c1Clause));
                     }
                 }
                 if (c2Verdict != null) {
@@ -385,8 +392,39 @@ public class CheckerCsvService {
                     if (verificationService.hasReview(questionId, c2Name)) {
                         skippedDuplicateReview = true;
                     } else {
-                        question = verificationService.recordReview(questionId, c2Name, c2Verdict, c2Clause, notes);
-                        recordedAnyReview = true;
+                        toRecord.add(new PendingReview(c2Name, c2Verdict, c2Clause));
+                    }
+                }
+
+                if (!toRecord.isEmpty()) {
+                    Question currentQuestion = question;
+                    List<QuestionReview> simulatedPending = toRecord.stream()
+                            .map(pr -> new QuestionReview(currentQuestion, pr.checkerName(), pr.verdict(), pr.quotedClause(), notes))
+                            .toList();
+                    Optional<PyqValidationResult> policyFailure =
+                            verificationService.validatePolicyIfPromoting(currentQuestion, simulatedPending);
+                    if (policyFailure.isPresent()) {
+                        policyBlocked = true;
+                        PyqValidationResult failure = policyFailure.get();
+                        errors.add("Row " + (r + 1) + " (question " + questionId + "): kept " + question.getStatus()
+                                + " due to policy validation: " + failure.rejectionCodes() + " — " + failure.reasons());
+                    } else {
+                        for (PendingReview pr : toRecord) {
+                            try {
+                                question = verificationService.recordReview(
+                                        questionId, pr.checkerName(), pr.verdict(), pr.quotedClause(), notes
+                                );
+                                recordedAnyReview = true;
+                            } catch (IllegalStateException ex) {
+                                if (ex.getMessage() != null && ex.getMessage().contains("PYQ ingestion policy")) {
+                                    policyBlocked = true;
+                                    errors.add("Row " + (r + 1) + " (question " + questionId + "): kept "
+                                            + question.getStatus() + " due to policy validation: " + ex.getMessage());
+                                    break;
+                                }
+                                throw ex;
+                            }
+                        }
                     }
                 }
             }
@@ -404,7 +442,7 @@ public class CheckerCsvService {
                     && !c1Clause.isEmpty()
                     && !c2Clause.isEmpty()
                     && rejectedOptions.isEmpty();
-            if (bothApproved && !(skippedDuplicateReview && !recordedAnyReview) && question.getStatus() != QuestionStatus.VERIFIED) {
+            if (bothApproved && !policyBlocked && !(skippedDuplicateReview && !recordedAnyReview) && question.getStatus() != QuestionStatus.VERIFIED) {
                 List<OptionLabel> unapproved = question.getOptions().stream()
                         .filter(opt -> opt.getApprovalStatus() != OptionApprovalStatus.APPROVED)
                         .map(QuestionOption::getOptionLabel)

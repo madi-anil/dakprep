@@ -253,6 +253,111 @@ class QuestionVerificationServiceTest {
         assertThatThrownBy(() -> guardedService.recordReview(7L, "checker_b", ReviewDecision.APPROVED, "Rule 12", "ok"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("ERR_NON_UTF8_ENCODING");
+        assertThat(stored).hasSize(1);
+    }
+
+    @Test
+    void wiredPolicyValidatorAllowsPostOfficeAct2023WithTwoApprovals() {
+        ManifestEntry act2023 = new ManifestEntry(
+                "250875.pdf",
+                "The Post Office Act, 2023 (43 of 2023, eff. 18-06-2024 via S.O. 2352(E))",
+                "https://egazette.gov.in/WriteReadData/2023/250875.pdf",
+                LocalDate.of(2023, 12, 24),
+                "Act-43-2023",
+                "2201166B121B7132D49C0196B833D7D1467729326EB8388EBDCA9EC299DB0F14",
+                "YES",
+                "Digital eGazette PDF"
+        );
+        QuestionVerificationService guardedService = new QuestionVerificationService(
+                questionRepository,
+                questionReviewRepository,
+                new PyqIngestionPolicyValidator(new ManifestIndex(List.of(act2023)))
+        );
+
+        Question actQuestion = new Question(
+                null,
+                Set.of(ExamTrack.MTS),
+                null,
+                LanguageCode.EN,
+                1,
+                ReadingLevel.SIMPLE,
+                "Under Section 9 of the Post Office Act, 2023, what authority is granted regarding detention?",
+                act2023.documentTitle(),
+                "Section 9",
+                3,
+                act2023.officialUrl()
+        );
+        actQuestion.addOption(new QuestionOption(OptionLabel.A, "A", true, "Section 9(1) interception or detention.", OptionApprovalStatus.APPROVED));
+        actQuestion.addOption(new QuestionOption(OptionLabel.B, "B", false, "Reason B", OptionApprovalStatus.APPROVED));
+        actQuestion.addOption(new QuestionOption(OptionLabel.C, "C", false, "Reason C", OptionApprovalStatus.APPROVED));
+        actQuestion.addOption(new QuestionOption(OptionLabel.D, "D", false, "Reason D", OptionApprovalStatus.APPROVED));
+
+        List<QuestionReview> stored = new ArrayList<>();
+        when(questionRepository.findById(7L)).thenReturn(Optional.of(actQuestion));
+        when(questionReviewRepository.existsByQuestionIdAndCheckerIdIgnoreCase(any(), any())).thenReturn(false);
+        when(questionReviewRepository.save(any(QuestionReview.class))).thenAnswer(inv -> {
+            QuestionReview r = inv.getArgument(0);
+            stored.add(r);
+            return r;
+        });
+        when(questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(7L)).thenReturn(stored);
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        guardedService.recordReview(7L, "checker_a", ReviewDecision.APPROVED, "Section 9(1)", "ok");
+        Question verified = guardedService.recordReview(7L, "checker_b", ReviewDecision.APPROVED, "Section 9(1)", "ok");
+        assertThat(verified.getStatus()).isEqualTo(QuestionStatus.VERIFIED);
+    }
+
+    @Test
+    void wiredPolicyValidatorAllowsConfirmedGazetteIpgxWithTwoApprovals() {
+        ManifestEntry eighthAmendment = new ManifestEntry(
+                "278989.pdf",
+                "Post Office (Eighth Amendment) Regulations, 2026 (S.O. 6905(E))",
+                "https://egazette.gov.in/WriteReadData/2026/278989.pdf",
+                LocalDate.of(2026, 12, 21),
+                "SO-6905-E-2026",
+                "07BC7BDC65CD35D0033025AE2E018F8AFFCEE7678D2B19709CB82CBCDFA6F2DC",
+                "YES",
+                "Digital bilingual eGazette PDF"
+        );
+        QuestionVerificationService guardedService = new QuestionVerificationService(
+                questionRepository,
+                questionReviewRepository,
+                new PyqIngestionPolicyValidator(new ManifestIndex(List.of(eighthAmendment)))
+        );
+
+        Question ipgxQuestion = new Question(
+                null,
+                Set.of(ExamTrack.MTS),
+                null,
+                LanguageCode.EN,
+                1,
+                ReadingLevel.SIMPLE,
+                "According to the Post Office (Eighth Amendment) Regulations, 2026, how is liability governed for India Post Global Express shipments?",
+                eighthAmendment.documentTitle(),
+                "Schedule III",
+                8,
+                eighthAmendment.officialUrl()
+        );
+        ipgxQuestion.addOption(new QuestionOption(OptionLabel.A, "A", true, "Standard Liability per Table XIV of Schedule III.", OptionApprovalStatus.APPROVED));
+        ipgxQuestion.addOption(new QuestionOption(OptionLabel.B, "B", false, "Reason B", OptionApprovalStatus.APPROVED));
+        ipgxQuestion.addOption(new QuestionOption(OptionLabel.C, "C", false, "Reason C", OptionApprovalStatus.APPROVED));
+        ipgxQuestion.addOption(new QuestionOption(OptionLabel.D, "D", false, "Reason D", OptionApprovalStatus.APPROVED));
+
+        List<QuestionReview> stored = new ArrayList<>();
+        when(questionRepository.findById(33L)).thenReturn(Optional.of(ipgxQuestion));
+        when(questionReviewRepository.existsByQuestionIdAndCheckerIdIgnoreCase(any(), any())).thenReturn(false);
+        when(questionReviewRepository.save(any(QuestionReview.class))).thenAnswer(inv -> {
+            QuestionReview r = inv.getArgument(0);
+            stored.add(r);
+            return r;
+        });
+        when(questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(33L)).thenReturn(stored);
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        guardedService.recordReview(33L, "checker_a", ReviewDecision.APPROVED, "Schedule III Table XIV", "ok");
+        Question verified = guardedService.recordReview(33L, "checker_b", ReviewDecision.APPROVED, "Schedule III Table XIV", "ok");
+        assertThat(verified.getStatus()).isEqualTo(QuestionStatus.VERIFIED);
     }
 
     @Test

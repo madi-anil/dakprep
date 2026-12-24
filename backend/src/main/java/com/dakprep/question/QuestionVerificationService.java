@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
@@ -99,18 +100,55 @@ public class QuestionVerificationService {
                 normalizedClause,
                 comments
         );
-        questionReviewRepository.save(review);
 
-        List<QuestionReview> allReviews = questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(questionId);
-        QuestionStatus nextStatus = evaluateStatus(question, allReviews);
+        List<QuestionReview> simulatedReviews = new ArrayList<>(
+                questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(questionId)
+        );
+        simulatedReviews.add(review);
+        QuestionStatus nextStatus = evaluateStatus(question, simulatedReviews);
         if (nextStatus == QuestionStatus.VERIFIED && policyValidator != null) {
             enforceIngestionPolicy(question);
         }
+
+        questionReviewRepository.save(review);
         question.updateStatus(nextStatus);
         return questionRepository.save(question);
     }
 
+    /**
+     * Checks whether applying {@code pendingReviews} would promote {@code question} to VERIFIED
+     * and violate {@link PyqIngestionPolicyValidator}, without persisting reviews or marking the
+     * surrounding transaction rollback-only.
+     */
+    public Optional<PyqValidationResult> validatePolicyIfPromoting(
+            Question question,
+            List<QuestionReview> pendingReviews
+    ) {
+        if (policyValidator == null || question == null || pendingReviews == null || pendingReviews.isEmpty()) {
+            return Optional.empty();
+        }
+        List<QuestionReview> simulatedReviews = new ArrayList<>(
+                questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(question.getId())
+        );
+        simulatedReviews.addAll(pendingReviews);
+        if (evaluateStatus(question, simulatedReviews) != QuestionStatus.VERIFIED) {
+            return Optional.empty();
+        }
+        PyqValidationResult result = evaluateIngestionPolicy(question);
+        return result.eligible() ? Optional.empty() : Optional.of(result);
+    }
+
     private void enforceIngestionPolicy(Question question) {
+        PyqValidationResult result = evaluateIngestionPolicy(question);
+        if (!result.eligible()) {
+            throw new IllegalStateException(
+                    "Question " + question.getId() + " failed PYQ ingestion policy validation: "
+                            + result.rejectionCodes() + " — " + result.reasons()
+            );
+        }
+    }
+
+    private PyqValidationResult evaluateIngestionPolicy(Question question) {
         StringBuilder combinedText = new StringBuilder();
         if (question.getStem() != null) {
             combinedText.append(question.getStem()).append(' ');
@@ -149,13 +187,7 @@ public class QuestionVerificationService {
                 null
         );
 
-        PyqValidationResult result = policyValidator.validateForVerifiedBank(candidate);
-        if (!result.eligible()) {
-            throw new IllegalStateException(
-                    "Question " + question.getId() + " failed PYQ ingestion policy validation: "
-                            + result.rejectionCodes() + " — " + result.reasons()
-            );
-        }
+        return policyValidator.validateForVerifiedBank(candidate);
     }
 
     /**

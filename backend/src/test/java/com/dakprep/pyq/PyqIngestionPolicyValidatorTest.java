@@ -585,4 +585,216 @@ class PyqIngestionPolicyValidatorTest {
                 RuleChangeTag.PLI_RPLI_CIRCULAR
         );
     }
+
+    @Test
+    void postOfficeAct2023UsesTitleCommencementDateWhileKeepingPreCutoffBlocked() {
+        String actSha = "2201166B121B7132D49C0196B833D7D1467729326EB8388EBDCA9EC299DB0F14";
+        String actUrl = "https://egazette.gov.in/WriteReadData/2023/250875.pdf";
+        ManifestEntry act2023 = new ManifestEntry(
+                "250875.pdf",
+                "The Post Office Act, 2023 (43 of 2023, eff. 18-06-2024 via S.O. 2352(E))",
+                actUrl,
+                LocalDate.of(2023, 12, 24),
+                "Act-43-2023",
+                actSha,
+                "YES",
+                "Digital eGazette PDF"
+        );
+        ManifestEntry poGuideWithNote = new ManifestEntry(
+                "po guide 1.pdf",
+                "Post Office Guide Part I",
+                "https://www.indiapost.gov.in/documents/guidelines",
+                LocalDate.of(1985, 7, 1),
+                "v1",
+                PO_GUIDE_SHA256,
+                "YES",
+                "Historical edition; replaced by Act 2023 eff. 18-06-2024"
+        );
+        PyqIngestionPolicyValidator actValidator =
+                new PyqIngestionPolicyValidator(new ManifestIndex(List.of(act2023, poGuideWithNote)));
+
+        // Post-cutoff question grounded in Post Office Act, 2023 passes with Gazette issueDate or commencement date
+        VerifiedQuestionCandidate section9WithIssueDate = new VerifiedQuestionCandidate(
+                act2023.documentTitle(), "Section 9", 3, LocalDate.of(2023, 12, 24),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN, actUrl, actSha,
+                StalenessFlag.NONE, Set.of(), null,
+                "Under Section 9 of the Post Office Act, 2023, when may detention occur?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        assertThat(actValidator.validateForVerifiedBank(section9WithIssueDate).eligible()).isTrue();
+
+        VerifiedQuestionCandidate section9WithEffDate = new VerifiedQuestionCandidate(
+                act2023.documentTitle(), "Section 9", 3, LocalDate.of(2024, 6, 18),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN, actUrl, actSha,
+                StalenessFlag.NONE, Set.of(), null,
+                "Under Section 9 of the Post Office Act, 2023, when may detention occur?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        assertThat(actValidator.validateForVerifiedBank(section9WithEffDate).eligible()).isTrue();
+
+        // Pre-cutoff PYQ citing Act 2023 remains blocked for post-Rules-2024 cutoff check
+        VerifiedQuestionCandidate preCutoffPyq = new VerifiedQuestionCandidate(
+                act2023.documentTitle(), "Section 9", 3, LocalDate.of(2023, 12, 24),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN, actUrl, actSha,
+                StalenessFlag.NONE, Set.of(), null,
+                "Under Section 9 of the Post Office Act, 2023, when may detention occur?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2019, 9, 15), Set.of(), false, null
+        );
+        assertThat(actValidator.validateForVerifiedBank(preCutoffPyq).rejectionCodes())
+                .contains(RejectionCode.ERR_RULE_RECHECK_REQUIRED);
+
+        // Rules 2024 topic citing Act 2023 (eff. 2024-06-18 < 2024-12-16) still requires Rules/Regs 2024 cross-check
+        VerifiedQuestionCandidate rulesTopicOnAct = new VerifiedQuestionCandidate(
+                act2023.documentTitle(), "Section 9", 3, LocalDate.of(2023, 12, 24),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN, actUrl, actSha,
+                StalenessFlag.NONE, Set.of(), null,
+                "What is the registered post and money order limit under the Post Office Act, 2023?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        assertThat(actValidator.validateForVerifiedBank(rulesTopicOnAct).rejectionCodes())
+                .contains(RejectionCode.ERR_RULE_RECHECK_REQUIRED);
+
+        // Free-form notes mentioning "eff. 18-06-2024" never promote historical 1985 PO Guide
+        VerifiedQuestionCandidate poGuideHistorical = new VerifiedQuestionCandidate(
+                "po guide 1.pdf", "Rule 67", 40, LocalDate.of(1985, 7, 1),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN,
+                "https://www.indiapost.gov.in/documents/guidelines", PO_GUIDE_SHA256,
+                StalenessFlag.NONE, Set.of(), null,
+                "Under PO Guide Part I (1985), what is the redirection fee?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        assertThat(actValidator.validateForVerifiedBank(poGuideHistorical).rejectionCodes())
+                .contains(RejectionCode.ERR_RULE_RECHECK_REQUIRED);
+    }
+
+    @Test
+    void confirmedGazetteIpgxPassesWhileUnconfirmedIpgxRemainsBlocked() {
+        String eighthSha = "07BC7BDC65CD35D0033025AE2E018F8AFFCEE7678D2B19709CB82CBCDFA6F2DC";
+        String eighthUrl = "https://egazette.gov.in/WriteReadData/2026/278989.pdf";
+        ManifestEntry eighthAmendment = new ManifestEntry(
+                "278989.pdf",
+                "Post Office (Eighth Amendment) Regulations, 2026 (S.O. 6905(E))",
+                eighthUrl,
+                LocalDate.of(2026, 12, 21),
+                "SO-6905-E-2026",
+                eighthSha,
+                "YES",
+                "Digital bilingual eGazette PDF codifying IPGX Reg. 118A & Schedule III Tables XIII-XIV"
+        );
+        ManifestEntry cbsNov2026 = new ManifestEntry(
+                "cbs2026 Part-I.pdf",
+                "POSB CBS Manual, 2026 Part-I",
+                "https://www.indiapost.gov.in/documents/guidelines",
+                LocalDate.of(2026, 11, 17),
+                "2026-Part-I",
+                VALID_SHA256,
+                "YES",
+                "Pre-IPGX Gazette source"
+        );
+        ManifestEntry pibPressRelease = new ManifestEntry(
+                "pib-2345788.pdf",
+                "PIB Release on IPGX",
+                "https://pib.gov.in/PressReleasePage.aspx?PRID=2345788",
+                LocalDate.of(2026, 12, 22),
+                "PIB-2345788",
+                "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+                "YES",
+                "Not egazette.gov.in or indiapost.gov.in"
+        );
+        ManifestEntry indiaPostOfficial = new ManifestEntry(
+                "ipgx-dop-2026.pdf",
+                "India Post Global Express Notification",
+                "https://www.indiapost.gov.in/documents/ipgx-2026.pdf",
+                LocalDate.of(2026, 12, 22),
+                "DOP-2026",
+                "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+                "YES",
+                "Official DoP IPGX notification"
+        );
+        PyqIngestionPolicyValidator ipgxValidator = new PyqIngestionPolicyValidator(
+                new ManifestIndex(List.of(eighthAmendment, cbsNov2026, pibPressRelease, indiaPostOfficial))
+        );
+
+        // Confirmed eGazette 278989.pdf IPGX question passes with stalenessFlag NONE
+        VerifiedQuestionCandidate confirmedEgazette = new VerifiedQuestionCandidate(
+                eighthAmendment.documentTitle(), "Schedule III", 8, LocalDate.of(2026, 12, 21),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN, eighthUrl, eighthSha,
+                StalenessFlag.NONE, Set.of(), null,
+                "How is liability governed for India Post Global Express (IPGX) shipments under Table XIV?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        PyqValidationResult confirmedResult = ipgxValidator.validateForVerifiedBank(confirmedEgazette);
+        assertThat(confirmedResult.eligible()).isTrue();
+        assertThat(confirmedResult.effectiveStalenessFlag()).isEqualTo(StalenessFlag.NONE);
+        assertThat(confirmedResult.rejectionCodes()).isEmpty();
+
+        // Confirmed indiapost.gov.in entry dated >= 2026-12-21 also passes
+        VerifiedQuestionCandidate confirmedIndiaPost = new VerifiedQuestionCandidate(
+                indiaPostOfficial.fileName(), "Clause 2", 1, LocalDate.of(2026, 12, 22),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN,
+                indiaPostOfficial.officialUrl(), indiaPostOfficial.sha256Hash(),
+                StalenessFlag.NONE, Set.of(), null,
+                "What is India Post Global Express?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        assertThat(ipgxValidator.validateForVerifiedBank(confirmedIndiaPost).eligible()).isTrue();
+
+        // Missing human approval still blocks confirmed IPGX
+        VerifiedQuestionCandidate unapprovedIpgx = new VerifiedQuestionCandidate(
+                eighthAmendment.documentTitle(), "Schedule III", 8, LocalDate.of(2026, 12, 21),
+                1.0, CheckerStatus.DRAFT, SourceOriginType.OFFICIAL_DOP_GOV_IN, eighthUrl, eighthSha,
+                StalenessFlag.NONE, Set.of(), null,
+                "What is India Post Global Express?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        assertThat(ipgxValidator.validateForVerifiedBank(unapprovedIpgx).rejectionCodes())
+                .contains(RejectionCode.ERR_INCOMPLETE_DUAL_CHECK);
+
+        // Unconfirmed IPGX without official Gazette source stays blocked with ERR_UNCONFIRMED_PRODUCT_RULE
+        VerifiedQuestionCandidate unregisteredIpgx = new VerifiedQuestionCandidate(
+                "unregistered-ipgx-note.pdf", "Para 1", 1, LocalDate.of(2026, 12, 22),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN,
+                eighthUrl, eighthSha, StalenessFlag.NONE, Set.of(), null,
+                "What is India Post Global Express (IPGX) tariff?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        PyqValidationResult unregisteredResult = ipgxValidator.validateForVerifiedBank(unregisteredIpgx);
+        assertThat(unregisteredResult.eligible()).isFalse();
+        assertThat(unregisteredResult.effectiveStalenessFlag()).isEqualTo(StalenessFlag.UNCONFIRMED_CIRCULAR);
+        assertThat(unregisteredResult.rejectionCodes()).contains(RejectionCode.ERR_UNCONFIRMED_PRODUCT_RULE);
+
+        // IPGX citing an earlier official manual (issue_date < 2026-12-21) stays blocked
+        VerifiedQuestionCandidate preGazetteIpgx = new VerifiedQuestionCandidate(
+                cbsNov2026.fileName(), "Rule 1", 1, LocalDate.of(2026, 11, 17),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN,
+                cbsNov2026.officialUrl(), VALID_SHA256, StalenessFlag.NONE, Set.of(), null,
+                "What is the IPGX postage structure?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        assertThat(ipgxValidator.validateForVerifiedBank(preGazetteIpgx).rejectionCodes())
+                .contains(RejectionCode.ERR_UNCONFIRMED_PRODUCT_RULE);
+
+        // IPGX citing a non-eGazette/non-IndiaPost host (e.g. pib.gov.in) stays blocked
+        VerifiedQuestionCandidate pibIpgx = new VerifiedQuestionCandidate(
+                pibPressRelease.fileName(), "Release 1", 1, LocalDate.of(2026, 12, 22),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN,
+                pibPressRelease.officialUrl(), pibPressRelease.sha256Hash(),
+                StalenessFlag.NONE, Set.of(), null,
+                "What is India Post Global Express (IPGX)?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        assertThat(ipgxValidator.validateForVerifiedBank(pibIpgx).rejectionCodes())
+                .contains(RejectionCode.ERR_UNCONFIRMED_PRODUCT_RULE);
+
+        // Non-IPGX unconfirmed product keywords (e.g. DHL) remain blocked even on 278989.pdf
+        VerifiedQuestionCandidate dhlOnGazette = new VerifiedQuestionCandidate(
+                eighthAmendment.documentTitle(), "Schedule III", 8, LocalDate.of(2026, 12, 21),
+                1.0, CheckerStatus.VERIFIED, SourceOriginType.OFFICIAL_DOP_GOV_IN, eighthUrl, eighthSha,
+                StalenessFlag.NONE, Set.of(), null,
+                "What is the DHL partnership tariff for India Post Global Express?",
+                "en", ExtractionMethod.PDFBOX_TEXT, LocalDate.of(2026, 12, 24), Set.of(), false, null
+        );
+        assertThat(ipgxValidator.validateForVerifiedBank(dhlOnGazette).rejectionCodes())
+                .contains(RejectionCode.ERR_UNCONFIRMED_PRODUCT_RULE);
+    }
 }

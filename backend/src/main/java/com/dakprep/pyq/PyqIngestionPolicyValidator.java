@@ -4,6 +4,9 @@ import com.dakprep.draft.McqDraftValidator;
 import com.dakprep.ingest.ManifestEntry;
 
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -11,6 +14,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -22,11 +26,21 @@ public class PyqIngestionPolicyValidator {
     public static final LocalDate PO_ACT_2023_EFFECTIVE = LocalDate.of(2024, 6, 18);
     public static final LocalDate PO_RULES_REG_2024_EFFECTIVE = LocalDate.of(2024, 12, 16);
     public static final LocalDate IT_2_0_APT_LAUNCH = LocalDate.of(2025, 8, 19);
+    public static final LocalDate IPGX_GAZETTE_EFFECTIVE = LocalDate.of(2026, 12, 21);
 
     public static final double MIN_OCR_CONFIDENCE_EN = 0.90;
     public static final double MIN_OCR_CONFIDENCE_INDIC = 0.95;
 
     private static final Pattern SHA256_PATTERN = Pattern.compile("^[A-Fa-f0-9]{64}$");
+    private static final Pattern CONFIRMED_IPGX_HOST_PATTERN = Pattern.compile(
+            "^(?:(?:[a-z0-9-]+\\.)*egazette\\.gov\\.in|(?:[a-z0-9-]+\\.)*indiapost\\.gov\\.in)$"
+    );
+    private static final Pattern TITLE_EFFECTIVE_DATE_PATTERN = Pattern.compile(
+            "\\beff\\.?\\s*(\\d{2}-\\d{2}-\\d{4})\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final DateTimeFormatter EFFECTIVE_DATE_FORMATTER =
+            DateTimeFormatter.ofPattern("dd-MM-uuuu").withResolverStyle(ResolverStyle.STRICT);
 
     private static final Set<String> INDIC_LANGUAGES = Set.of("hi", "te", "mr");
 
@@ -50,6 +64,12 @@ public class PyqIngestionPolicyValidator {
     private static final Set<String> PLI_KEYWORDS = Set.of(
             "pli", "rpli", "bonus", "sum assured", "yugal", "gram priya", "santosh", "suraksha", "suvidha", "बोनस"
     );
+    private static final Set<String> IPGX_KEYWORDS = Set.of(
+            "ipgx", "india post global express"
+    );
+    private static final Set<String> OTHER_UNCONFIRMED_PRODUCT_KEYWORDS = Set.of(
+            "dhl", "export conclave"
+    );
     private static final Set<String> UNCONFIRMED_PRODUCT_KEYWORDS = Set.of(
             "ipgx", "india post global express", "dhl", "export conclave"
     );
@@ -59,6 +79,9 @@ public class PyqIngestionPolicyValidator {
     private static final List<Pattern> IT_2_0_PATTERNS = compileKeywordPatterns(IT_2_0_KEYWORDS);
     private static final List<Pattern> SB_PATTERNS = compileKeywordPatterns(SB_KEYWORDS);
     private static final List<Pattern> PLI_PATTERNS = compileKeywordPatterns(PLI_KEYWORDS);
+    private static final List<Pattern> IPGX_PATTERNS = compileKeywordPatterns(IPGX_KEYWORDS);
+    private static final List<Pattern> OTHER_UNCONFIRMED_PRODUCT_PATTERNS =
+            compileKeywordPatterns(OTHER_UNCONFIRMED_PRODUCT_KEYWORDS);
     private static final List<Pattern> UNCONFIRMED_PRODUCT_PATTERNS = compileKeywordPatterns(UNCONFIRMED_PRODUCT_KEYWORDS);
 
     private final ManifestIndex manifestIndex;
@@ -140,8 +163,10 @@ public class PyqIngestionPolicyValidator {
                     add(codes, reasons, RejectionCode.ERR_INVALID_OFFICIAL_URL,
                             "officialSourceUrl does not match sources_manifest.csv official_url for '" + candidate.officialDocId() + "'");
                 }
+                LocalDate effectiveEntryDate = resolveEffectiveDate(entry);
                 if (entry.issueDate() != null && candidate.ruleEffectiveDate() != null
-                        && !candidate.ruleEffectiveDate().equals(entry.issueDate())) {
+                        && !candidate.ruleEffectiveDate().equals(entry.issueDate())
+                        && !candidate.ruleEffectiveDate().equals(effectiveEntryDate)) {
                     add(codes, reasons, RejectionCode.ERR_RULE_RECHECK_REQUIRED,
                             "ruleEffectiveDate (" + candidate.ruleEffectiveDate()
                                     + ") does not match sources_manifest.csv issue_date (" + entry.issueDate()
@@ -184,9 +209,21 @@ public class PyqIngestionPolicyValidator {
                 : candidate.stalenessFlag();
 
         if (detectedTags.contains(RuleChangeTag.UNCONFIRMED_NEW_PRODUCT)) {
-            effectiveStaleness = StalenessFlag.UNCONFIRMED_CIRCULAR;
-            add(codes, reasons, RejectionCode.ERR_UNCONFIRMED_PRODUCT_RULE,
-                    "Unconfirmed new product rule (e.g. IPGX) cannot enter verified bank");
+            boolean confirmedGazetteIpgx = origin == SourceOriginType.OFFICIAL_DOP_GOV_IN
+                    && isConfirmedGazetteIpgxCandidate(
+                            entryOpt.orElse(null),
+                            candidate.officialSourceUrl(),
+                            candidate.ruleChangeTags(),
+                            candidate.topicTags(),
+                            candidate.questionText()
+                    );
+            if (confirmedGazetteIpgx) {
+                detectedTags.remove(RuleChangeTag.UNCONFIRMED_NEW_PRODUCT);
+            } else {
+                effectiveStaleness = StalenessFlag.UNCONFIRMED_CIRCULAR;
+                add(codes, reasons, RejectionCode.ERR_UNCONFIRMED_PRODUCT_RULE,
+                        "Unconfirmed new product rule (e.g. IPGX) cannot enter verified bank");
+            }
         }
 
         if (effectiveStaleness != StalenessFlag.NONE) {
@@ -194,7 +231,8 @@ public class PyqIngestionPolicyValidator {
                     "stalenessFlag is " + effectiveStaleness + "; must be NONE after post-cutoff verification");
         }
 
-        LocalDate authoritativeRuleDate = entryOpt.map(ManifestEntry::issueDate)
+        LocalDate authoritativeRuleDate = entryOpt
+                .map(PyqIngestionPolicyValidator::resolveEffectiveDate)
                 .filter(Objects::nonNull)
                 .orElse(candidate.ruleEffectiveDate());
         if (needsRuleRecheck(detectedTags, candidate.examDate(), authoritativeRuleDate)) {
@@ -281,8 +319,10 @@ public class PyqIngestionPolicyValidator {
                 add(codes, reasons, RejectionCode.ERR_INVALID_OFFICIAL_URL,
                         "resolvedOfficialUrl does not match sources_manifest.csv official_url");
             }
+            LocalDate effectiveEntryDate = resolveEffectiveDate(entry);
             if (entry.issueDate() != null && raw.ruleEffectiveDate() != null
-                    && !raw.ruleEffectiveDate().equals(entry.issueDate())) {
+                    && !raw.ruleEffectiveDate().equals(entry.issueDate())
+                    && !raw.ruleEffectiveDate().equals(effectiveEntryDate)) {
                 add(codes, reasons, RejectionCode.ERR_RULE_RECHECK_REQUIRED,
                         "ruleEffectiveDate does not match sources_manifest.csv issue_date");
             }
@@ -301,14 +341,28 @@ public class PyqIngestionPolicyValidator {
         }
 
         LocalDate examDate = raw.examDate() != null ? raw.examDate() : LocalDate.of(raw.examYear(), 1, 1);
-        LocalDate authoritativeRuleDate = entryOpt.map(ManifestEntry::issueDate)
+        LocalDate authoritativeRuleDate = entryOpt
+                .map(PyqIngestionPolicyValidator::resolveEffectiveDate)
                 .filter(Objects::nonNull)
                 .orElse(raw.ruleEffectiveDate());
         Set<RuleChangeTag> detectedTags = detectRuleChangeTags(raw.ruleChangeTags(), raw.topicTags(), raw.rawStem());
         StalenessFlag effectiveStaleness = raw.stalenessFlag() == null ? StalenessFlag.NONE : raw.stalenessFlag();
         if (detectedTags.contains(RuleChangeTag.UNCONFIRMED_NEW_PRODUCT)) {
-            effectiveStaleness = StalenessFlag.UNCONFIRMED_CIRCULAR;
-            add(codes, reasons, RejectionCode.ERR_UNCONFIRMED_PRODUCT_RULE, "Unconfirmed new product rule");
+            boolean confirmedGazetteIpgx = raw.sourceOriginType() == SourceOriginType.OFFICIAL_DOP_GOV_IN
+                    && (!hasText(raw.fetchedFromUrl()) || McqDraftValidator.isAllowedOfficialUrl(raw.fetchedFromUrl()))
+                    && isConfirmedGazetteIpgxCandidate(
+                            entryOpt.orElse(null),
+                            raw.resolvedOfficialUrl(),
+                            raw.ruleChangeTags(),
+                            raw.topicTags(),
+                            raw.rawStem()
+                    );
+            if (confirmedGazetteIpgx) {
+                detectedTags.remove(RuleChangeTag.UNCONFIRMED_NEW_PRODUCT);
+            } else {
+                effectiveStaleness = StalenessFlag.UNCONFIRMED_CIRCULAR;
+                add(codes, reasons, RejectionCode.ERR_UNCONFIRMED_PRODUCT_RULE, "Unconfirmed new product rule");
+            }
         } else if (needsRuleRecheck(detectedTags, examDate, authoritativeRuleDate)) {
             effectiveStaleness = StalenessFlag.NEEDS_RULE_RECHECK;
             add(codes, reasons, RejectionCode.ERR_RULE_RECHECK_REQUIRED,
@@ -345,6 +399,59 @@ public class PyqIngestionPolicyValidator {
         return INDIC_LANGUAGES.contains(normalizeLang(language))
                 ? MIN_OCR_CONFIDENCE_INDIC
                 : MIN_OCR_CONFIDENCE_EN;
+    }
+
+    private static boolean isConfirmedGazetteIpgxCandidate(
+            ManifestEntry entry,
+            String officialSourceUrl,
+            Set<RuleChangeTag> explicitTags,
+            Set<String> topicTags,
+            String text
+    ) {
+        if (entry == null) {
+            return false;
+        }
+        if (explicitTags != null && explicitTags.contains(RuleChangeTag.UNCONFIRMED_NEW_PRODUCT)) {
+            return false;
+        }
+        boolean passedCopyTest = "YES".equalsIgnoreCase(
+                entry.textCopyTestPassed() == null ? "" : entry.textCopyTestPassed().trim()
+        );
+        if (!passedCopyTest || entry.issueDate() == null || entry.issueDate().isBefore(IPGX_GAZETTE_EFFECTIVE)) {
+            return false;
+        }
+        if (!isConfirmedIpgxOfficialUrl(entry.officialUrl()) || !isConfirmedIpgxOfficialUrl(officialSourceUrl)) {
+            return false;
+        }
+        String combined = buildTagCorpus(topicTags, text);
+        return matchesAny(combined, IPGX_PATTERNS) && !matchesAny(combined, OTHER_UNCONFIRMED_PRODUCT_PATTERNS);
+    }
+
+    private static boolean isConfirmedIpgxOfficialUrl(String url) {
+        if (!McqDraftValidator.isAllowedOfficialUrl(url)) {
+            return false;
+        }
+        try {
+            String host = java.net.URI.create(url.trim()).getHost();
+            return host != null && CONFIRMED_IPGX_HOST_PATTERN.matcher(host.toLowerCase(Locale.ROOT)).matches();
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    private static String buildTagCorpus(Set<String> topicTags, String text) {
+        StringBuilder corpus = new StringBuilder();
+        if (text != null) {
+            corpus.append(text.toLowerCase(Locale.ROOT)).append(' ');
+        }
+        if (topicTags != null) {
+            for (String t : topicTags) {
+                if (t != null) {
+                    corpus.append(t.toLowerCase(Locale.ROOT)).append(' ');
+                }
+            }
+        }
+        return corpus.toString();
     }
 
     static Set<RuleChangeTag> detectRuleChangeTags(
@@ -389,6 +496,33 @@ public class PyqIngestionPolicyValidator {
             tags.add(RuleChangeTag.UNCONFIRMED_NEW_PRODUCT);
         }
         return tags;
+    }
+
+    /**
+     * Resolves an entry's authoritative effective date for cutoff comparisons.
+     * For statutes whose Gazette publication {@code issue_date} precedes commencement
+     * (e.g., Post Office Act, 2023 published 24-12-2023 with {@code eff. 18-06-2024} in the title),
+     * uses the commencement date from {@code documentTitle} when it is valid and not before {@code issueDate}.
+     * Never reads free-form {@code notes} so historical documents mentioning newer laws stay pre-cutoff.
+     */
+    static LocalDate resolveEffectiveDate(ManifestEntry entry) {
+        if (entry == null) {
+            return null;
+        }
+        if (hasText(entry.documentTitle())) {
+            Matcher matcher = TITLE_EFFECTIVE_DATE_PATTERN.matcher(entry.documentTitle());
+            if (matcher.find()) {
+                try {
+                    LocalDate effDate = LocalDate.parse(matcher.group(1), EFFECTIVE_DATE_FORMATTER);
+                    if (entry.issueDate() == null || !effDate.isBefore(entry.issueDate())) {
+                        return effDate;
+                    }
+                } catch (DateTimeParseException ignored) {
+                    // Fall back to manifest issueDate
+                }
+            }
+        }
+        return entry.issueDate();
     }
 
     private static boolean needsRuleRecheck(

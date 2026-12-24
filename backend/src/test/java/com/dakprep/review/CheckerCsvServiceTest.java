@@ -510,6 +510,96 @@ class CheckerCsvServiceTest {
         verify(questionReviewRepository, times(1)).save(any(QuestionReview.class));
     }
 
+    @Test
+    void importCapturesPolicyFailurePerRowWithoutAbortingOtherValidRows() {
+        com.dakprep.ingest.ManifestEntry act2023 = new com.dakprep.ingest.ManifestEntry(
+                "250875.pdf",
+                "The Post Office Act, 2023 (43 of 2023, eff. 18-06-2024 via S.O. 2352(E))",
+                "https://egazette.gov.in/WriteReadData/2023/250875.pdf",
+                LocalDate.of(2023, 12, 24),
+                "Act-43-2023",
+                "2201166B121B7132D49C0196B833D7D1467729326EB8388EBDCA9EC299DB0F14",
+                "YES",
+                "Digital eGazette PDF"
+        );
+        com.dakprep.ingest.ManifestEntry poGuide = new com.dakprep.ingest.ManifestEntry(
+                "po guide 1.pdf",
+                "Post Office Guide Part I",
+                "https://www.indiapost.gov.in/documents/guidelines",
+                LocalDate.of(1985, 7, 1),
+                "v1",
+                "5DEEB0C1AD4C58587DD94A3AC8B8F5A0CB65E67563BFB2D10FDCAE103D238598",
+                "YES",
+                "Historical base edition"
+        );
+        QuestionVerificationService guardedVerification = new QuestionVerificationService(
+                questionRepository,
+                questionReviewRepository,
+                new com.dakprep.pyq.PyqIngestionPolicyValidator(new com.dakprep.pyq.ManifestIndex(List.of(act2023, poGuide)))
+        );
+        CheckerCsvService guardedCsvService = new CheckerCsvService(questionRepository, guardedVerification, documentChunkRepository);
+
+        Question blockedPreCutoff = new Question(
+                null, Set.of(ExamTrack.MTS), null, LanguageCode.EN, 1, ReadingLevel.SIMPLE,
+                "Under PO Guide Part I (1985), what is the redirection fee?",
+                poGuide.documentTitle(), "Rule 67", 40, poGuide.officialUrl()
+        );
+        ReflectionTestUtils.setField(blockedPreCutoff, "id", 6L);
+        blockedPreCutoff.addOption(new QuestionOption(OptionLabel.A, "A", true, "Reason A", OptionApprovalStatus.PENDING));
+        blockedPreCutoff.addOption(new QuestionOption(OptionLabel.B, "B", false, "Reason B", OptionApprovalStatus.PENDING));
+        blockedPreCutoff.addOption(new QuestionOption(OptionLabel.C, "C", false, "Reason C", OptionApprovalStatus.PENDING));
+        blockedPreCutoff.addOption(new QuestionOption(OptionLabel.D, "D", false, "Reason D", OptionApprovalStatus.PENDING));
+
+        Question validActQuestion = new Question(
+                null, Set.of(ExamTrack.MTS), null, LanguageCode.EN, 1, ReadingLevel.SIMPLE,
+                "Under Section 9 of the Post Office Act, 2023, when may detention occur?",
+                act2023.documentTitle(), "Section 9", 3, act2023.officialUrl()
+        );
+        ReflectionTestUtils.setField(validActQuestion, "id", 7L);
+        validActQuestion.addOption(new QuestionOption(OptionLabel.A, "A", true, "Section 9(1) detention.", OptionApprovalStatus.PENDING));
+        validActQuestion.addOption(new QuestionOption(OptionLabel.B, "B", false, "Reason B", OptionApprovalStatus.PENDING));
+        validActQuestion.addOption(new QuestionOption(OptionLabel.C, "C", false, "Reason C", OptionApprovalStatus.PENDING));
+        validActQuestion.addOption(new QuestionOption(OptionLabel.D, "D", false, "Reason D", OptionApprovalStatus.PENDING));
+
+        List<QuestionReview> reviews6 = new ArrayList<>();
+        List<QuestionReview> reviews7 = new ArrayList<>();
+        when(questionRepository.findById(6L)).thenReturn(Optional.of(blockedPreCutoff));
+        when(questionRepository.findById(7L)).thenReturn(Optional.of(validActQuestion));
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(questionReviewRepository.existsByQuestionIdAndCheckerIdIgnoreCase(any(), anyString())).thenAnswer(inv -> {
+            Long id = inv.getArgument(0);
+            String checker = inv.getArgument(1);
+            List<QuestionReview> list = id == 6L ? reviews6 : reviews7;
+            return list.stream().anyMatch(r -> r.getCheckerId().equalsIgnoreCase(checker));
+        });
+        when(questionReviewRepository.save(any(QuestionReview.class))).thenAnswer(inv -> {
+            QuestionReview r = inv.getArgument(0);
+            (r.getQuestion().getId() == 6L ? reviews6 : reviews7).add(r);
+            return r;
+        });
+        when(questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(6L)).thenReturn(reviews6);
+        when(questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(7L)).thenReturn(reviews7);
+
+        String header = String.join(",", CheckerCsvService.EXTENDED_TEMPLATE_HEADERS);
+        String blockedCitation = poGuide.documentTitle() + " | Rule 67 | p.40 | " + poGuide.officialUrl();
+        String actCitation = act2023.documentTitle() + " | Section 9 | p.3 | " + act2023.officialUrl();
+        String blockedRow = buildExtendedApprovedRow(6L, "Rule 67", "Rule 67", blockedCitation, blockedCitation, blockedCitation, blockedCitation);
+        String actRow = buildExtendedApprovedRow(7L, "Section 9(1)", "Section 9(1)", actCitation, actCitation, actCitation, actCitation);
+
+        CsvImportResult res = guardedCsvService.importCsv(header + "\n" + blockedRow + "\n" + actRow);
+
+        assertThat(res.totalRows()).isEqualTo(2);
+        assertThat(res.draftCount()).isEqualTo(1);
+        assertThat(res.verifiedCount()).isEqualTo(1);
+        assertThat(res.rejectedCount()).isZero();
+        assertThat(blockedPreCutoff.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(validActQuestion.getStatus()).isEqualTo(QuestionStatus.VERIFIED);
+        assertThat(reviews6).isEmpty();
+        assertThat(reviews7).hasSize(2);
+        assertThat(res.errors()).hasSize(1);
+        assertThat(res.errors().getFirst()).contains("question 6").contains("ERR_RULE_RECHECK_REQUIRED");
+    }
+
     private static String buildExtendedApprovedRow(
             long questionId,
             String c1Clause,
