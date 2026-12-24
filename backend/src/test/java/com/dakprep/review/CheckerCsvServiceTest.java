@@ -35,6 +35,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -324,5 +325,162 @@ class CheckerCsvServiceTest {
         assertThatThrownBy(() -> csvService.importCsv("bad,header\n1,2"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("headers do not match");
+    }
+
+    @Test
+    void importBlocksPromotionWhenQuotedClauseIsBlank() {
+        Question q1 = buildHindiDraftQuestion(101L, OptionApprovalStatus.PENDING);
+        Question q2 = buildHindiDraftQuestion(102L, OptionApprovalStatus.PENDING);
+        when(questionRepository.findById(101L)).thenReturn(Optional.of(q1));
+        when(questionRepository.findById(102L)).thenReturn(Optional.of(q2));
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        String header = String.join(",", CheckerCsvService.EXTENDED_TEMPLATE_HEADERS);
+        String validCitation = "POSB CBS Manual, 2026 Part-I | Rule 12 | p.43 | https://www.indiapost.gov.in/documents/guidelines";
+        String blankC1 = buildExtendedApprovedRow(101L, "", "Rule 12", validCitation, validCitation, validCitation, validCitation);
+        String blankC2 = buildExtendedApprovedRow(102L, "Rule 12", "   ", validCitation, validCitation, validCitation, validCitation);
+
+        CsvImportResult res = csvService.importCsv(header + "\n" + blankC1 + "\n" + blankC2);
+
+        assertThat(res.totalRows()).isEqualTo(2);
+        assertThat(res.verifiedCount()).isZero();
+        assertThat(res.draftCount()).isEqualTo(2);
+        assertThat(res.rejectedCount()).isZero();
+        assertThat(q1.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(q2.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(res.errors()).hasSize(2);
+        assertThat(res.errors().get(0)).contains("checker_1_quoted_clause is blank");
+        assertThat(res.errors().get(1)).contains("checker_2_quoted_clause is blank");
+        verifyNoInteractions(questionReviewRepository);
+    }
+
+    @Test
+    void importBlocksPromotionWhenAnyCitationIsPartII() {
+        Question q1 = buildHindiDraftQuestion(101L, OptionApprovalStatus.PENDING);
+        Question q2 = buildHindiDraftQuestion(102L, OptionApprovalStatus.PENDING);
+        Question q3 = buildHindiDraftQuestion(103L, OptionApprovalStatus.PENDING);
+        when(questionRepository.findById(101L)).thenReturn(Optional.of(q1));
+        when(questionRepository.findById(102L)).thenReturn(Optional.of(q2));
+        when(questionRepository.findById(103L)).thenReturn(Optional.of(q3));
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        String header = String.join(",", CheckerCsvService.EXTENDED_TEMPLATE_HEADERS);
+        String valid = "POSB CBS Manual, 2026 Part-I | Rule 12 | p.43 | https://www.indiapost.gov.in/documents/guidelines";
+        String exactPartII = buildExtendedApprovedRow(101L, "Rule 12", "Rule 12", valid, "part ii", valid, valid);
+        String suffixPartII = buildExtendedApprovedRow(102L, "Rule 12", "Rule 12", valid, valid, "Gazette Notification | PART II", valid);
+        String exportedPartII = buildExtendedApprovedRow(
+                103L, "Rule 12", "Rule 12", valid, valid, valid,
+                "Gazette Notification | PART II | p.1 | https://egazette.gov.in/doc.pdf"
+        );
+
+        CsvImportResult res = csvService.importCsv(header + "\n" + exactPartII + "\n" + suffixPartII + "\n" + exportedPartII);
+
+        assertThat(res.totalRows()).isEqualTo(3);
+        assertThat(res.verifiedCount()).isZero();
+        assertThat(res.draftCount()).isEqualTo(3);
+        assertThat(q1.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(q2.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(q3.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(res.errors()).hasSize(3);
+        assertThat(res.errors().get(0)).contains("citation_b").contains("part ii");
+        assertThat(res.errors().get(1)).contains("citation_c").contains("PART II");
+        assertThat(res.errors().get(2)).contains("citation_d").contains("PART II");
+        verifyNoInteractions(questionReviewRepository);
+    }
+
+    @Test
+    void importBlocksPromotionWhenAnyCitationIsUnspecifiedOrBlank() {
+        Question q1 = buildHindiDraftQuestion(101L, OptionApprovalStatus.PENDING);
+        Question q2 = buildHindiDraftQuestion(102L, OptionApprovalStatus.PENDING);
+        Question q3 = buildHindiDraftQuestion(103L, OptionApprovalStatus.PENDING);
+        Question q4 = buildHindiDraftQuestion(104L, OptionApprovalStatus.PENDING);
+        when(questionRepository.findById(101L)).thenReturn(Optional.of(q1));
+        when(questionRepository.findById(102L)).thenReturn(Optional.of(q2));
+        when(questionRepository.findById(103L)).thenReturn(Optional.of(q3));
+        when(questionRepository.findById(104L)).thenReturn(Optional.of(q4));
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        String header = String.join(",", CheckerCsvService.EXTENDED_TEMPLATE_HEADERS);
+        String valid = "POSB CBS Manual, 2026 Part-I | Rule 12 | p.43 | https://www.indiapost.gov.in/documents/guidelines";
+        String exactUnspecified = buildExtendedApprovedRow(101L, "Rule 12", "Rule 12", "unspecified", valid, valid, valid);
+        String suffixUnspecified = buildExtendedApprovedRow(102L, "Rule 12", "Rule 12", valid, "POSB CBS Manual | UNSPECIFIED", valid, valid);
+        String exportedUnspecified = buildExtendedApprovedRow(
+                103L, "Rule 12", "Rule 12", valid, valid,
+                "POSB CBS Manual, 2026 Part-I | UNSPECIFIED | p.43 | https://www.indiapost.gov.in/documents/guidelines", valid
+        );
+        String blankCitation = buildExtendedApprovedRow(104L, "Rule 12", "Rule 12", valid, valid, valid, "   ");
+
+        CsvImportResult res = csvService.importCsv(
+                header + "\n" + exactUnspecified + "\n" + suffixUnspecified + "\n" + exportedUnspecified + "\n" + blankCitation
+        );
+
+        assertThat(res.totalRows()).isEqualTo(4);
+        assertThat(res.verifiedCount()).isZero();
+        assertThat(res.draftCount()).isEqualTo(4);
+        assertThat(q1.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(q2.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(q3.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(q4.getStatus()).isEqualTo(QuestionStatus.DRAFT);
+        assertThat(res.errors()).hasSize(4);
+        assertThat(res.errors().get(0)).contains("citation_a").contains("unspecified");
+        assertThat(res.errors().get(1)).contains("citation_b").contains("UNSPECIFIED");
+        assertThat(res.errors().get(2)).contains("citation_c").contains("UNSPECIFIED");
+        assertThat(res.errors().get(3)).contains("citation_d is blank");
+        verifyNoInteractions(questionReviewRepository);
+    }
+
+    @Test
+    void importPromotesValidCitationLintRowIncludingDocTitleContainingPartII() {
+        Question q = buildHindiDraftQuestion(101L, OptionApprovalStatus.PENDING);
+        List<QuestionReview> reviews = new ArrayList<>();
+        when(questionRepository.findById(101L)).thenReturn(Optional.of(q));
+        when(questionRepository.save(any(Question.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(questionReviewRepository.existsByQuestionIdAndCheckerIdIgnoreCase(any(), anyString()))
+                .thenAnswer(inv -> reviews.stream().anyMatch(r -> r.getCheckerId().equalsIgnoreCase(inv.getArgument(1))));
+        when(questionReviewRepository.save(any(QuestionReview.class))).thenAnswer(inv -> {
+            QuestionReview r = inv.getArgument(0);
+            reviews.add(r);
+            return r;
+        });
+        when(questionReviewRepository.findByQuestionIdOrderByReviewedAtAsc(101L)).thenReturn(reviews);
+
+        String header = String.join(",", CheckerCsvService.EXTENDED_TEMPLATE_HEADERS);
+        String validPartIIDoc = "Post Office Guide Part II | Rule 5 | p.10 | https://www.indiapost.gov.in/doc.pdf";
+        String validRule = "POSB CBS Manual, 2026 Part-I | Rule 12 | p.43 | https://www.indiapost.gov.in/documents/guidelines";
+        String row = buildExtendedApprovedRow(101L, "Rule 12", "Rule 5", validPartIIDoc, validRule, validRule, validRule);
+
+        CsvImportResult res = csvService.importCsv(header + "\n" + row);
+
+        assertThat(res.totalRows()).isEqualTo(1);
+        assertThat(res.verifiedCount()).isEqualTo(1);
+        assertThat(res.draftCount()).isZero();
+        assertThat(res.rejectedCount()).isZero();
+        assertThat(res.errors()).isEmpty();
+        assertThat(q.getStatus()).isEqualTo(QuestionStatus.VERIFIED);
+    }
+
+    private static String buildExtendedApprovedRow(
+            long questionId,
+            String c1Clause,
+            String c2Clause,
+            String citationA,
+            String citationB,
+            String citationC,
+            String citationD
+    ) {
+        return List.of(
+                        String.valueOf(questionId), "", "MTS", "hi", "1", "stem",
+                        "a", "ra", citationA,
+                        "b", "rb", citationB,
+                        "c", "rc", citationC,
+                        "d", "rd", citationD,
+                        "A", "46", "gemini", "3.5-flash-lite", "v1.2",
+                        "checker_one", c1Clause, "APPROVED",
+                        "checker_two", c2Clause, "APPROVED",
+                        "", "",
+                        "APPROVED", "APPROVED", "APPROVED", "APPROVED"
+                ).stream()
+                .map(CheckerCsvService::escapeCsv)
+                .collect(java.util.stream.Collectors.joining(","));
     }
 }

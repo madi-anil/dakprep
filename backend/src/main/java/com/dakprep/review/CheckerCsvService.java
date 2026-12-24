@@ -68,6 +68,10 @@ public class CheckerCsvService {
             "approval_a", "approval_b", "approval_c", "approval_d"
     );
 
+    private static final List<String> CITATION_HEADERS = List.of(
+            "citation_a", "citation_b", "citation_c", "citation_d"
+    );
+
     public static final List<String> EXTENDED_TEMPLATE_HEADERS = buildExtendedHeaders();
 
     private final QuestionRepository questionRepository;
@@ -335,17 +339,38 @@ public class CheckerCsvService {
             }
             questionRepository.save(question);
 
-            if (c1Verdict != null) {
-                if (c1Name.isEmpty()) {
-                    throw new IllegalArgumentException("Row " + (r + 1) + ": checker_1_name is required when verdict is set");
+            boolean twoDistinctApproves = c1Verdict == ReviewDecision.APPROVED
+                    && c2Verdict == ReviewDecision.APPROVED
+                    && !c1Name.isEmpty()
+                    && !c2Name.isEmpty()
+                    && !c1Name.equalsIgnoreCase(c2Name);
+            boolean allFourOptionsApproved = rejectedOptions.isEmpty()
+                    && question.getOptions().size() == 4
+                    && question.getOptions().stream()
+                            .allMatch(opt -> opt.getApprovalStatus() == OptionApprovalStatus.APPROVED);
+            boolean citationLintBlocked = false;
+            if (twoDistinctApproves && allFourOptionsApproved) {
+                List<String> lintIssues = collectCitationLintIssues(cols, idx, c1Clause, c2Clause);
+                if (!lintIssues.isEmpty()) {
+                    citationLintBlocked = true;
+                    errors.add("Row " + (r + 1) + " (question " + questionId + "): kept " + question.getStatus()
+                            + " due to citation lint: " + String.join("; ", lintIssues));
                 }
-                question = verificationService.recordReview(questionId, c1Name, c1Verdict, c1Clause, notes);
             }
-            if (c2Verdict != null) {
-                if (c2Name.isEmpty()) {
-                    throw new IllegalArgumentException("Row " + (r + 1) + ": checker_2_name is required when verdict is set");
+
+            if (!citationLintBlocked) {
+                if (c1Verdict != null) {
+                    if (c1Name.isEmpty()) {
+                        throw new IllegalArgumentException("Row " + (r + 1) + ": checker_1_name is required when verdict is set");
+                    }
+                    question = verificationService.recordReview(questionId, c1Name, c1Verdict, c1Clause, notes);
                 }
-                question = verificationService.recordReview(questionId, c2Name, c2Verdict, c2Clause, notes);
+                if (c2Verdict != null) {
+                    if (c2Name.isEmpty()) {
+                        throw new IllegalArgumentException("Row " + (r + 1) + ": checker_2_name is required when verdict is set");
+                    }
+                    question = verificationService.recordReview(questionId, c2Name, c2Verdict, c2Clause, notes);
+                }
             }
 
             // If option letters were rejected even without a checker verdict, still reject the question
@@ -388,6 +413,57 @@ public class CheckerCsvService {
         List<String> all = new ArrayList<>(TEMPLATE_HEADERS);
         all.addAll(OPTION_APPROVAL_HEADERS);
         return List.copyOf(all);
+    }
+
+    private static List<String> collectCitationLintIssues(
+            List<String> cols,
+            Map<String, Integer> idx,
+            String c1Clause,
+            String c2Clause
+    ) {
+        List<String> issues = new ArrayList<>();
+        if (c1Clause.isBlank()) {
+            issues.add("checker_1_quoted_clause is blank");
+        }
+        if (c2Clause.isBlank()) {
+            issues.add("checker_2_quoted_clause is blank");
+        }
+        for (String colName : CITATION_HEADERS) {
+            String issue = checkCitationLint(colName, cell(cols, idx, colName));
+            if (issue != null) {
+                issues.add(issue);
+            }
+        }
+        return issues;
+    }
+
+    private static String checkCitationLint(String colName, String citation) {
+        if (citation.isBlank()) {
+            return colName + " is blank";
+        }
+        if (isGenericCitationToken(citation)) {
+            return colName + " is generic ('" + citation + "')";
+        }
+        // Exported CSV format: "<doc> | <clause> | p.<page> | <url>"
+        String[] parts = citation.split("\\|", -1);
+        if (parts.length == 4) {
+            String clause = parts[1].trim();
+            if (clause.isEmpty()) {
+                return colName + " has blank clause ('" + citation + "')";
+            }
+            if (isGenericCitationToken(clause)) {
+                return colName + " has generic clause ('" + citation + "')";
+            }
+        }
+        return null;
+    }
+
+    private static boolean isGenericCitationToken(String value) {
+        String upper = value.trim().toUpperCase(Locale.ROOT);
+        return upper.equals("PART II")
+                || upper.endsWith("PART II")
+                || upper.equals("UNSPECIFIED")
+                || upper.endsWith("UNSPECIFIED");
     }
 
     private static Map<OptionLabel, OptionApprovalStatus> parseExplicitOptionApprovals(
